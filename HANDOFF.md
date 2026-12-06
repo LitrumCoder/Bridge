@@ -36,6 +36,7 @@
 | 6b | `df00f89` | перетаскивание: передача кнопки роутером, staging, Windows OLE, X11 XDND (нативный тест), mock-интеграция |
 | 7 | `02cd07f` | MIDI: протокол, парсер/трекер/jitter-буфер (proptest), поток проигрывания, Windows WinMM + loopMIDI, Linux ALSA через `dlopen`; p50 3,18 мс |
 | 8 | `e5de7e2` | состояния Pause/Leave/Rejoin, `NetworkMonitor`, профили сетей с автовыходом/автовозвратом, тесты на 3 узлах |
+| 9 | (готово к коммиту) | Desktop UI (Tauri 2 + Svelte 5), трей, автозапуск, `Subscribe`, журнал, настройки, подтверждение файлов, MIDI-настройки, оверлеи, Wayland fallback, Vitest/Playwright/`tauri-driver` CI |
 
 Задержка ввода через QUIC на loopback: p50 72 мкс, p99 119 мкс. Покрытие protocol + core — 92,9%.
 Bulk с LEDBAT (горло 40 Мбит/с, очередь 1 МБ): p99 пинга 15,7 мс при базовых 13,1 мс; стандартный контроллер — 203 мс.
@@ -45,86 +46,12 @@ Bulk с LEDBAT (горло 40 Мбит/с, очередь 1 МБ): p99 пинг�
 ROADMAP («Перенесено в конец этапа: macOS»). Таргеты `aarch64-apple-darwin` и `x86_64-unknown-linux-gnu`
 из rustup удалены ради места на C: — вернуть `rustup target add …` на этапе macOS.
 
-## ⚠ Сейчас: веха 9 (UI) — В РАБОТЕ, НЕ ЗАКОММИЧЕНА
+## Следующее: веха 10 (Android), затем macOS-final, TODO и веха 11
 
-Сессия остановлена посреди вехи 9 (у владельца кончались токены). Всё ниже лежит в рабочем дереве без коммита.
-
-Готово и проверено:
-- daemon/IPC: `SetLayout`, `MidiStreams`, `Events{since}` → `Midi`, `Events{next, events}`, кольцо `UiEvents` (64);
-  CLI их печатает; clippy по workspace чистый.
-- `apps/desktop` (Svelte 5 + Vite 8): разделы Devices/Layout/Files/Midi/Network/Settings, `lib/` (ipc, daemon-store,
-  base32, layout со snap, i18n ru/en, settings), mock-демон `src/lib/mock.ts` (`npm run build:mock`).
-  `npm run check` — 0 ошибок, `npm run build` и `build:mock` собираются.
-- `apps/desktop/src-tauri` (отдельный workspace): команды `ipc` и `qr_svg`, трей (Open/Pause/Resume/Disconnect/Rejoin/Quit),
-  скрытие в трей при закрытии, single-instance, dialog, capabilities, иконки (сгенерированы скриптом).
-
-Не проверено / не сделано:
-- `cargo build` в `src-tauri` запущен, но результат не просмотрен (сеть к crates.io нестабильна:
-  `CARGO_HTTP_CHECK_REVOKE=false`, локальный прокси). Версии tauri в Cargo.toml — минимальные 2.x, проверить lock.
-- `npm test` (tests/unit/lib.test.ts, app.test.ts) ни разу не запускался.
-- Playwright e2e по `dist-mock` (`PLAYWRIGHT_BROWSERS_PATH=D:\pw-browsers`), job tauri-driver в CI, CI-jobs для app,
-  `cargo deny` для app-workspace.
-- Документы: ADR-0010 (реализация), LIMITATIONS (оверлеи локатора между устройствами — TODO), MANUAL_TESTS U1…, строка 9 в ROADMAP.
-- Полные проверки Windows + WSL, коммит M9, хеш в таблицу. Затем M10 (Android), M11, блок macOS-final.
-
-## Следующее: веха 7 (MIDI)
-
-Содержание и «готово, когда» — в `docs/ROADMAP.md`, решения — в ADR-0009, ARCHITECTURE §4.7 и §8.4.
-
-Уже сделано и **не закоммичено** (черновики в рабочем дереве, в `lib.rs` не подключены, тесты не запускались):
-
-- `crates/protocol/src/midi.rs` — `Ports`, `Events { port, events: [{ts, data}] }`, `is_valid_message`,
-  `data_len`. Подключить: `pub mod midi;` в `crates/protocol/src/lib.rs`.
-- `crates/core/src/midi.rs` — `MidiParser` (running status, real-time, SysEx ≤ 64 КиБ), `NoteTracker`
-  (ноты + педали CC64/66/67 → `release_all`), `JitterBuffer` (`ts_local + min_transit + buffer`, play-время
-  не убывает, опоздавшие — сразу, адаптивный режим по p99). Подключить: `pub mod midi;` в `core/src/lib.rs`.
-
-План (принятые решения):
-
-1. В `PeerView` добавить `clock_offset: Option<i64>` из `Core::clock()` (это `their − our`, мкс), чтобы
-   переводить метки отправителя в своё время.
-2. Трейт `MidiPorts` в `platform`: `inputs/outputs`, `open_input(name, sink)`, `open_output(name)`,
-   `virtual_source(name)` (приложения видят как вход), `virtual_destination(name, sink)`, `is_own(name)`.
-   Метка времени в `MidiSink::on_midi` — `Instant`, фича переводит её в `Micros` узла через якорь
-   `(cx.now(), Instant::now())`.
-3. Фича `bridge-feature-midi`:
-   - канал `ChannelClass::Midi`, право `MIDI`;
-   - отправитель шлёт `Ports` и пачки `Events` (кадр ≤ 72 КиБ);
-   - у приёмника — **свой поток проигрывания** с точным сном. Тик узла слишком грубый для буфера в 3 мс;
-   - `NoteTracker` на (пир, порт): при разрыве — note-off и педали в 0, порт живёт 10 с, при `Left` закрывается.
-4. Платформы:
-   - **Windows** — `midir 0.11` (WinMM, тянет `windows` 0.59–0.62, совпадёт с нашим 0.62) для физических портов.
-     Виртуальные порты — режим loopMIDI: пользователь создаёт `Bridge In`/`Bridge Out`, мы их находим по
-     имени. Одно соединение на порт держать в кэше.
-   - **Spike WMS:** служба `MidiSrv` на этой машине есть (Windows 11 25H2), но привязки
-     `Windows.Devices.Midi2` требуют `.winmd` из NuGet SDK. Если без сети не получить — `TODO(M7+)` и
-     LIMITATIONS.
-   - **Linux** — ALSA sequencer через `dlopen("libasound.so.2")` (`libloading` 0.7.4 в кэше, ISC), без
-     `alsa-sys`: в WSL нет ни `libasound2-dev`, ни `pkg-config`, ни `/dev/snd`. Минимальный FFI:
-     `snd_seq_open/create_simple_port/event_output_direct/event_input/connect_from/connect_to`,
-     `snd_midi_event_*`; `snd_seq_event_t` — `#[repr(C)]`, 28 байт. Нет библиотеки — `Unsupported`.
-   - **macOS** — в конце этапа.
-5. Тесты:
-   - proptest монотонности jitter-буфера;
-   - netsim с потерями и джиттером: порядок и полнота;
-   - отпускание нот при разрыве;
-   - бенчмарк задержки и джиттера (mock-порты, цель из ADR — < 5 мс поверх сети) + запись в `benches/targets.toml`.
-6. MANUAL_TESTS: DAW (Ableton/Reaper/FL/Bitwig), loopMIDI, «выдернуть сеть с зажатой нотой».
-
-## Дальше: вехи 8–11
-
-- 8 — состояния Pause/Leave/Rejoin, `NetworkMonitor`, профили сетей (ADR-0016);
-- 9 — Tauri + Svelte UI (ADR-0010). Нужен Node (есть, v24). Сюда же:
-  - оверлеи (край, локатор), диалог подтверждения входящих файлов, режим хоткея для Wayland без InputCapture;
-- 10 — Android (ADR-0012). Android SDK/JDK на машине нет;
-- 11 — выпуск этапа, затем блок macOS.
-
-Важные TODO от прошлых вех:
-
-- виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS`) для drag и формата FILES в буфере;
-- буфер на чистом Wayland (`ext-data-control`);
-- раскладка на X11/Wayland/macOS;
-- персистентные передачи файлов.
+- 10 — Android (`crates/ffi` на UniFFI, X11 `InputInjector::text`, `apps/android` Compose + ForegroundService + CI);
+- macOS-final — `NSPasteboard`, `NSDraggingDestination`/`NSFilePromiseProvider`, CoreMIDI, `NetworkMonitor`, раскладка/Caps Lock;
+- TODO прошлых вех — виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS`), буфер на чистом Wayland (`ext-data-control`), раскладка на X11, Windows EDID, персистентные передачи, fuzz/bench;
+- 11 — выпуск этапа (актуализация README, ADR, `THIRD_PARTY_NOTICES`, финальные проверки).
 
 ## Окружение и подводные камни
 

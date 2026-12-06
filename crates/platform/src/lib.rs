@@ -93,7 +93,7 @@ pub fn native_clipboard() -> Result<Arc<dyn Clipboard>, PlatformError> {
 }
 
 // TODO(M6b+): FILES clipboard format through the files engine (virtual files).
-// TODO(M9): Overlay (edge glow, locator) in the UI process.
+// Edge glow and shake locator overlays are rendered by `apps/desktop/src-tauri/src/overlays.rs`.
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum PlatformError {

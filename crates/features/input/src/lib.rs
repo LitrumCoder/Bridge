@@ -55,12 +55,45 @@ impl InputControl {
     pub fn set_drag_active(&self, active: bool) {
         self.0.router().set_drag_active(active);
     }
+
+    pub fn set_swap_ctrl_cmd(&self, on: bool) {
+        self.0.swap_ctrl_cmd.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_hotkeys(&self, hotkeys: Hotkeys) {
+        self.0.router().set_hotkeys(hotkeys);
+    }
+
+    pub fn switch_to(&self, peer: Option<DeviceId>) {
+        let wake = {
+            let mut r = self.0.router();
+            r.switch_to(peer);
+            r.has_actions()
+        };
+        if wake {
+            self.0.wake_if_needed();
+        }
+    }
+
+    /// Feeds an event captured by a focused UI window (Wayland hotkey fallback).
+    pub fn inject_fallback(&self, ev: CaptureEvent) {
+        let now = self.0.now();
+        let wake = {
+            let mut r = self.0.router();
+            let _ = r.on_event(now, ev);
+            r.has_actions()
+        };
+        if wake {
+            self.0.wake_if_needed();
+        }
+    }
 }
 
 struct Shared {
     router: Mutex<InputRouter>,
     epoch: Instant,
     wake_pending: AtomicBool,
+    swap_ctrl_cmd: AtomicBool,
     wake: Waker,
 }
 
@@ -71,6 +104,12 @@ impl Shared {
 
     fn router(&self) -> MutexGuard<'_, InputRouter> {
         self.router.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn wake_if_needed(&self) {
+        if !self.wake_pending.swap(true, Ordering::AcqRel) {
+            (self.wake)();
+        }
     }
 }
 
@@ -84,8 +123,8 @@ impl CaptureSink for Sink {
             let d = r.on_event(now, ev);
             (d, r.has_actions())
         };
-        if wake && !self.0.wake_pending.swap(true, Ordering::AcqRel) {
-            (self.0.wake)();
+        if wake {
+            self.0.wake_if_needed();
         }
         decision
     }
@@ -96,7 +135,6 @@ pub struct InputFeature {
     injected: Injected,
     platform: Platform,
     my_platform: bridge_protocol::Platform,
-    config: InputConfig,
     last_event: Option<RouterEvent>,
     listener: Option<RouterListener>,
     /// This device paused or left: the cursor neither leaves nor arrives.
@@ -120,6 +158,7 @@ impl InputFeature {
             )),
             epoch: Instant::now(),
             wake_pending: AtomicBool::new(false),
+            swap_ctrl_cmd: AtomicBool::new(config.swap_ctrl_cmd),
             wake,
         });
         platform.capture.start(Arc::new(Sink(shared.clone())))?;
@@ -128,7 +167,6 @@ impl InputFeature {
             injected: Injected::default(),
             platform,
             my_platform: bridge_protocol::Platform::current(),
-            config,
             last_event: None,
             listener: None,
             local_state: DeviceState::Connected,
@@ -152,7 +190,7 @@ impl InputFeature {
     fn remap_for(&self, peer: Option<bridge_protocol::Platform>) -> Remap {
         let mac = bridge_protocol::Platform::MACOS;
         Remap {
-            swap_ctrl_gui: self.config.swap_ctrl_cmd
+            swap_ctrl_gui: self.shared.swap_ctrl_cmd.load(Ordering::Relaxed)
                 && self.my_platform == mac
                 && peer.is_some_and(|p| p != mac),
         }
@@ -212,7 +250,7 @@ impl InputFeature {
                     if let Some(l) = &self.listener {
                         l(&e);
                     }
-                    // TODO(M9): edge glow and shake locator overlays, drawn by the UI process.
+                    // Router events are also streamed over IPC so the UI process draws overlays.
                     self.last_event = Some(e);
                 }
             }

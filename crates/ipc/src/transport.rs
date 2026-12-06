@@ -3,15 +3,22 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use interprocess::local_socket::tokio::{Listener, Stream};
-use interprocess::local_socket::traits::tokio::{Listener as _, Stream as _};
-use interprocess::local_socket::{ListenerOptions, Name};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::broadcast;
 use tracing::debug;
 
-use crate::{Frame, IPC_VERSION, MAX_IPC_FRAME, Request, Response};
+use crate::{Frame, IPC_VERSION, MAX_IPC_FRAME, Request, Response, UiEvent};
+
+#[cfg(windows)]
+use interprocess::local_socket::{
+    ListenerOptions, Name,
+    tokio::{Listener, Stream},
+    traits::tokio::{Listener as _, Stream as _},
+};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IpcError {
@@ -30,6 +37,16 @@ pub fn default_endpoint() -> String {
     if cfg!(windows) {
         let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
         format!("bridge-{}", sanitize(&user))
+    } else if cfg!(target_os = "macos") {
+        let base = std::env::var_os("HOME")
+            .map(|h| {
+                std::path::PathBuf::from(h)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Bridge")
+            })
+            .unwrap_or_else(|| std::env::temp_dir().join("bridge"));
+        base.join("ipc.sock").to_string_lossy().into_owned()
     } else {
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(std::path::PathBuf::from)
@@ -53,17 +70,10 @@ fn sanitize(s: &str) -> String {
         .collect()
 }
 
+#[cfg(windows)]
 fn name(endpoint: &str) -> io::Result<Name<'_>> {
-    #[cfg(windows)]
-    {
-        use interprocess::local_socket::{GenericNamespaced, ToNsName};
-        endpoint.to_ns_name::<GenericNamespaced>()
-    }
-    #[cfg(not(windows))]
-    {
-        use interprocess::local_socket::{GenericFilePath, ToFsName};
-        endpoint.to_fs_name::<GenericFilePath>()
-    }
+    use interprocess::local_socket::{GenericNamespaced, ToNsName};
+    endpoint.to_ns_name::<GenericNamespaced>()
 }
 
 async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
@@ -116,45 +126,79 @@ pub type IpcHandler =
     Arc<dyn Fn(Request) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync>;
 
 pub struct IpcServer {
+    #[cfg(windows)]
     listener: Listener,
+    #[cfg(unix)]
+    listener: UnixListener,
 }
 
 impl IpcServer {
     pub fn bind(endpoint: &str) -> Result<Self, IpcError> {
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Some(dir) = std::path::Path::new(endpoint).parent() {
+            let path = std::path::Path::new(endpoint);
+            if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
                 std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
             }
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            let listener = UnixListener::bind(path)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            Ok(Self { listener })
         }
-        let options = ListenerOptions::new()
-            .name(name(endpoint)?)
-            .reclaim_name(true)
-            .try_overwrite(true);
         #[cfg(windows)]
-        let options = {
+        {
             use interprocess::os::windows::local_socket::ListenerOptionsExt;
             use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+            let options = ListenerOptions::new()
+                .name(name(endpoint)?)
+                .reclaim_name(true)
+                .try_overwrite(true);
             // Protected DACL: full access for SYSTEM and the pipe's owner only.
             let sddl = widestring::U16CString::from_str("D:P(A;;GA;;;SY)(A;;GA;;;OW)")
                 .map_err(|e| IpcError::Codec(e.to_string()))?;
-            options.security_descriptor(SecurityDescriptor::deserialize(&sddl)?)
-        };
-        Ok(Self {
-            listener: options.create_tokio()?,
-        })
+            let options = options.security_descriptor(SecurityDescriptor::deserialize(&sddl)?);
+            Ok(Self {
+                listener: options.create_tokio()?,
+            })
+        }
     }
 
     /// Serves clients until the task is dropped; each client gets its own task.
     pub async fn serve(self, handler: IpcHandler) {
+        let (tx, _) = broadcast::channel(1);
+        self.serve_with_events(handler, tx).await;
+    }
+
+    /// Serves clients and pushes live [`UiEvent`]s to clients that issue [`Request::Subscribe`].
+    pub async fn serve_with_events(self, handler: IpcHandler, events: broadcast::Sender<UiEvent>) {
         loop {
             match self.listener.accept().await {
+                #[cfg(unix)]
+                Ok((stream, _addr)) => {
+                    if let Err(reason) = verify_peer_uid(&stream) {
+                        tracing::warn!("rejected unix ipc client: {reason}");
+                        continue;
+                    }
+                    let handler = handler.clone();
+                    let events = events.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = serve_client(stream, handler, events).await {
+                            debug!("ipc client: {e}");
+                        }
+                    });
+                }
+                #[cfg(windows)]
                 Ok(stream) => {
                     let handler = handler.clone();
+                    let events = events.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = serve_client(stream, handler).await {
+                        if let Err(e) = serve_client(stream, handler, events).await {
                             debug!("ipc client: {e}");
                         }
                     });
@@ -168,7 +212,28 @@ impl IpcServer {
     }
 }
 
-async fn serve_client(mut stream: Stream, handler: IpcHandler) -> Result<(), IpcError> {
+#[cfg(unix)]
+fn verify_peer_uid(stream: &UnixStream) -> io::Result<()> {
+    let cred = stream.peer_cred()?;
+    // SAFETY: `geteuid()` has no preconditions and always succeeds.
+    let my_uid = unsafe { libc::geteuid() };
+    if cred.uid() != my_uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("peer uid {} != current uid {my_uid}", cred.uid()),
+        ));
+    }
+    Ok(())
+}
+
+async fn serve_client<S>(
+    mut stream: S,
+    handler: IpcHandler,
+    events: broadcast::Sender<UiEvent>,
+) -> Result<(), IpcError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     loop {
         let frame = match read_frame::<_, Request>(&mut stream).await {
             Ok(Some(f)) => f,
@@ -181,22 +246,47 @@ async fn serve_client(mut stream: Stream, handler: IpcHandler) -> Result<(), Ipc
             }
             Err(e) => return Err(e),
         };
+        if frame.body == Request::Subscribe {
+            write_frame(&mut stream, frame.id, Response::Subscribed).await?;
+            let mut rx = events.subscribe();
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        write_frame(&mut stream, 0, Response::Event(ev)).await?;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        debug!(skipped, "ipc subscriber lagged");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                }
+            }
+        }
         let response = handler(frame.body).await;
         write_frame(&mut stream, frame.id, response).await?;
     }
 }
 
+#[cfg(windows)]
+type ClientStream = Stream;
+#[cfg(unix)]
+type ClientStream = UnixStream;
+
 pub struct IpcClient {
-    stream: Stream,
+    stream: ClientStream,
     next_id: u64,
+}
+
+pub struct IpcSubscription {
+    stream: ClientStream,
 }
 
 impl IpcClient {
     pub async fn connect(endpoint: &str) -> Result<Self, IpcError> {
-        Ok(Self {
-            stream: Stream::connect(name(endpoint)?).await?,
-            next_id: 1,
-        })
+        #[cfg(windows)]
+        let stream = Stream::connect(name(endpoint)?).await?;
+        #[cfg(unix)]
+        let stream = UnixStream::connect(endpoint).await?;
+        Ok(Self { stream, next_id: 1 })
     }
 
     pub async fn request(&mut self, request: Request) -> Result<Response, IpcError> {
@@ -207,6 +297,35 @@ impl IpcClient {
             Some(f) if f.id == id || f.id == 0 => Ok(f.body),
             Some(_) => Err(IpcError::Codec("response id mismatch".into())),
             None => Err(IpcError::Io(io::ErrorKind::UnexpectedEof.into())),
+        }
+    }
+
+    /// Turns this connection into a live event stream.
+    pub async fn subscribe(mut self) -> Result<IpcSubscription, IpcError> {
+        let reply = self.request(Request::Subscribe).await?;
+        match reply {
+            Response::Subscribed => Ok(IpcSubscription {
+                stream: self.stream,
+            }),
+            Response::Error(e) => Err(IpcError::Codec(e)),
+            other => Err(IpcError::Codec(format!(
+                "unexpected subscribe reply: {other:?}"
+            ))),
+        }
+    }
+}
+
+impl IpcSubscription {
+    pub async fn next(&mut self) -> Result<Option<UiEvent>, IpcError> {
+        match read_frame::<_, Response>(&mut self.stream).await? {
+            Some(f) => match f.body {
+                Response::Event(ev) => Ok(Some(ev)),
+                Response::Error(e) => Err(IpcError::Codec(e)),
+                other => Err(IpcError::Codec(format!(
+                    "unexpected event frame: {other:?}"
+                ))),
+            },
+            None => Ok(None),
         }
     }
 }

@@ -89,7 +89,65 @@ export interface MidiStreamEntry {
   buffer_us: number;
 }
 
-export type UiEvent = { Entered: { device: DeviceId } } | 'Returned' | { Locked: boolean } | { Shake: { device: DeviceId } };
+export interface MidiPortInfo {
+  name: string;
+  is_input: boolean;
+  shared: boolean;
+}
+
+export interface LogEntry {
+  seq: number;
+  timestamp_ms: number;
+  level: string;
+  target: string;
+  message: string;
+}
+
+export interface HotkeySettings {
+  lock: string;
+  emergency: string;
+  goto_prefix: string;
+}
+
+export interface DaemonSettings {
+  autostart: boolean;
+  hide_name: boolean;
+  download_dir: string;
+  confirm_incoming_files: boolean;
+  swap_ctrl_cmd: boolean;
+  midi_buffer_ms: number;
+  midi_adaptive: boolean;
+  midi_allowed_ports: string[];
+  hotkeys: HotkeySettings;
+}
+
+export interface PlatformCaps {
+  os: string;
+  session: string;
+  input_capture: boolean;
+  input_inject: boolean;
+  clipboard: boolean;
+  drag: boolean;
+  midi: boolean;
+  hotkey_fallback_needed: boolean;
+  notes: string[];
+}
+
+export type FallbackInput =
+  | { Motion: { dx: number; dy: number } }
+  | { Key: { usage: number; down: boolean; repeat: boolean } }
+  | { Button: { button: number; down: boolean } }
+  | { Wheel: { dx: number; dy: number } };
+
+export type UiEvent =
+  | { Entered: { device: DeviceId } }
+  | 'Returned'
+  | { Locked: boolean }
+  | { Shake: { device: DeviceId } }
+  | { IncomingTransfer: { id: string; device: DeviceId; items: number; bytes: number; names: string[] } }
+  | { TransferUpdated: TransferEntry }
+  | { Log: LogEntry }
+  | { StateChanged: DeviceState };
 
 export type PairTarget = { Nearby: string } | { Address: string } | { Uri: string };
 
@@ -107,18 +165,28 @@ export type Request =
   | 'Rejoin'
   | 'Profiles'
   | 'MidiStreams'
+  | 'MidiPorts'
+  | 'GetSettings'
+  | 'Capabilities'
   | { Pair: { target: PairTarget; code: string } }
   | { Unpair: { device: string } }
   | { SetPermissions: { device: string; granted: number[] } }
   | { Send: { device: string; paths: string[] } }
   | { CancelTransfer: { id: string } }
+  | { AcceptTransfer: { id: string } }
+  | { DeclineTransfer: { id: string } }
   | { SaveProfile: { name: string; auto_join: boolean } }
   | { ForgetProfile: { name: string } }
   | { SetLayout: { screens: ScreenPlacement[] } }
-  | { Events: { since: number } };
+  | { Events: { since: number } }
+  | { Logs: { since: number } }
+  | { UpdateSettings: DaemonSettings }
+  | { SwitchToDevice: { device: string | null } }
+  | { InjectFallback: FallbackInput };
 
 export type Response =
   | 'Ok'
+  | 'Subscribed'
   | { Status: NodeStatus }
   | { Devices: DeviceEntry[] }
   | { Nearby: NearbyEntry[] }
@@ -129,7 +197,12 @@ export type Response =
   | { Transfers: TransferEntry[] }
   | { Profiles: ProfileEntry[] }
   | { Midi: MidiStreamEntry[] }
-  | { Events: { next: number; events: UiEvent[] } };
+  | { MidiPorts: MidiPortInfo[] }
+  | { Events: { next: number; events: UiEvent[] } }
+  | { Event: UiEvent }
+  | { Logs: { next: number; entries: LogEntry[] } }
+  | { Settings: DaemonSettings }
+  | { Capabilities: PlatformCaps };
 
 /** Permission ids (PermissionId in the protocol crate). */
 export const PERMISSIONS = { input: 1, files: 2, clipboard: 3, midi: 4 } as const;

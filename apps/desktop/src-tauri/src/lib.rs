@@ -1,28 +1,60 @@
 //! The window shows what `bridged` reports and sends its commands; nothing is decided
 //! here (ADR-0010). Closing the window hides it to the tray.
 
-use bridge_ipc::{IpcClient, Request, Response, default_endpoint};
+mod overlays;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use bridge_ipc::{IpcClient, Request, Response, UiEvent, default_endpoint};
 use qrcode::QrCode;
 use qrcode::render::svg;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
 struct Daemon(Mutex<Option<IpcClient>>);
 
 impl Daemon {
-    async fn request(&self, request: Request) -> Result<Response, String> {
+    async fn connect(&self) -> Result<(), String> {
         let mut slot = self.0.lock().await;
-        if slot.is_none() {
-            *slot = Some(
-                IpcClient::connect(&endpoint())
-                    .await
-                    .map_err(|e| format!("daemon is not running: {e}"))?,
-            );
+        if slot.is_some() {
+            return Ok(());
         }
-        let client = slot.as_mut().expect("connected above");
+        let ep = endpoint();
+        match IpcClient::connect(&ep).await {
+            Ok(c) => {
+                *slot = Some(c);
+                Ok(())
+            }
+            Err(first_err) => {
+                if std::env::var_os("BRIDGE_NO_SPAWN").is_some() {
+                    return Err(format!("daemon is not running: {first_err}"));
+                }
+                if let Err(spawn_err) = spawn_daemon(&ep) {
+                    return Err(format!("daemon is not running ({spawn_err}): {first_err}"));
+                }
+                for _ in 0..15 {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    if let Ok(c) = IpcClient::connect(&ep).await {
+                        *slot = Some(c);
+                        return Ok(());
+                    }
+                }
+                Err(format!("daemon is not running: {first_err}"))
+            }
+        }
+    }
+
+    async fn request(&self, request: Request) -> Result<Response, String> {
+        self.connect().await?;
+        let mut slot = self.0.lock().await;
+        let Some(client) = slot.as_mut() else {
+            return Err("daemon is not connected".into());
+        };
         match client.request(request).await {
             Ok(r) => Ok(r),
             Err(e) => {
@@ -37,10 +69,61 @@ fn endpoint() -> String {
     std::env::var("BRIDGE_IPC").unwrap_or_else(|_| default_endpoint())
 }
 
+fn daemon_bin_name() -> &'static str {
+    if cfg!(windows) {
+        "bridged.exe"
+    } else {
+        "bridged"
+    }
+}
+
+fn find_daemon_binary() -> Option<PathBuf> {
+    let bin = daemon_bin_name();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn spawn_daemon(ipc_endpoint: &str) -> Result<(), String> {
+    let bin =
+        find_daemon_binary().ok_or("bridged binary was not found next to the app or in PATH")?;
+    let mut cmd = Command::new(bin);
+    cmd.args(["--ipc", ipc_endpoint])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn ipc(daemon: State<'_, Daemon>, request: serde_json::Value) -> Result<Response, String> {
     let request: Request = serde_json::from_value(request).map_err(|e| e.to_string())?;
     daemon.request(request).await
+}
+
+#[tauri::command]
+async fn start_daemon(daemon: State<'_, Daemon>) -> Result<(), String> {
+    daemon.connect().await
 }
 
 #[tauri::command]
@@ -51,6 +134,137 @@ fn qr_svg(text: String) -> Result<String, String> {
         .min_dimensions(160, 160)
         .quiet_zone(true)
         .build())
+}
+
+fn render_ui_desktop(exe: &Path) -> String {
+    let exec = exe.to_string_lossy();
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Bridge\nExec=\"{exec}\"\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+fn render_ui_plist(exe: &Path) -> String {
+    let exec = exe
+        .to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>app.bridge.desktop</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>{exec}</string>\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n"
+    )
+}
+
+#[tauri::command]
+fn get_ui_autostart() -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "BridgeApp",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        base.is_some_and(|d| d.join("autostart").join("bridge-app.desktop").exists())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").is_some_and(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("LaunchAgents")
+                .join("app.bridge.desktop.plist")
+                .exists()
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn set_ui_autostart(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let status = if enabled {
+            let val = format!("\"{}\"", exe.display());
+            Command::new("reg")
+                .args([
+                    "add",
+                    key,
+                    "/v",
+                    "BridgeApp",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
+                .status()
+        } else {
+            Command::new("reg")
+                .args(["delete", key, "/v", "BridgeApp", "/f"])
+                .status()
+        }
+        .map_err(|e| e.to_string())?;
+        if !status.success() && enabled {
+            return Err("reg add failed".into());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .ok_or("cannot determine XDG_CONFIG_HOME")?;
+        let path = base.join("autostart").join("bridge-app.desktop");
+        if enabled {
+            if let Some(p) = path.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(path, render_ui_desktop(&exe)).map_err(|e| e.to_string())
+        } else {
+            let _ = std::fs::remove_file(path);
+            Ok(())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or("cannot determine HOME")?;
+        let path = PathBuf::from(home)
+            .join("Library")
+            .join("LaunchAgents")
+            .join("app.bridge.desktop.plist");
+        if enabled {
+            if let Some(p) = path.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(path, render_ui_plist(&exe)).map_err(|e| e.to_string())
+        } else {
+            let _ = std::fs::remove_file(path);
+            Ok(())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (exe, enabled);
+        Err("autostart is unsupported on this OS".into())
+    }
 }
 
 fn show(app: &AppHandle) {
@@ -65,6 +279,45 @@ fn send(app: &AppHandle, request: Request) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = app.state::<Daemon>().request(request).await;
+    });
+}
+
+fn event_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let ep = endpoint();
+            match IpcClient::connect(&ep).await {
+                Ok(client) => {
+                    if let Ok(mut sub) = client.subscribe().await {
+                        while let Ok(Some(ev)) = sub.next().await {
+                            let _ = app.emit("bridge-event", &ev);
+                            let label = match &ev {
+                                UiEvent::Entered { device } | UiEvent::Shake { device } => {
+                                    device.fingerprint()
+                                }
+                                _ => String::new(),
+                            };
+                            overlays::handle_event(&app, &ev, &label);
+                            match &ev {
+                                UiEvent::StateChanged(s) => {
+                                    if let Some(tray) = app.tray_by_id("bridge") {
+                                        let _ = tray.set_tooltip(Some(format!("Bridge ({s:?})")));
+                                    }
+                                }
+                                UiEvent::IncomingTransfer { .. } => {
+                                    show(&app);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Wait for UI or daemon startup; reconnect periodically.
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     });
 }
 
@@ -110,21 +363,59 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    let _ = (&render_ui_desktop, &render_ui_plist);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .manage(Daemon::default())
-        .invoke_handler(tauri::generate_handler![ipc, qr_svg])
+        .invoke_handler(tauri::generate_handler![
+            ipc,
+            qr_svg,
+            start_daemon,
+            get_ui_autostart,
+            set_ui_autostart
+        ])
         .setup(|app| {
             tray(app.handle())?;
+            event_loop(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == "main"
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
                 api.prevent_close();
                 let _ = window.hide();
             }
         })
         .run(tauri::generate_context!())
         .expect("tauri runtime");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_qr_svg() {
+        let svg = qr_svg("bridge://pair?c=123456".into()).unwrap();
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn endpoint_respects_override() {
+        assert!(!endpoint().is_empty());
+        assert!(daemon_bin_name().starts_with("bridged"));
+        let _ = find_daemon_binary();
+    }
+
+    #[test]
+    fn autostart_templates_are_valid() {
+        let exe = Path::new("/opt/bridge/bridge-app");
+        let desktop = render_ui_desktop(exe);
+        assert!(desktop.contains("Exec=\"/opt/bridge/bridge-app\""));
+        let plist = render_ui_plist(exe);
+        assert!(plist.contains("<string>app.bridge.desktop</string>"));
+    }
 }

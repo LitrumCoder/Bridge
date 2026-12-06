@@ -353,6 +353,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -422,6 +423,7 @@ version = "0.1.0"
 dependencies = [
  "bridge-protocol",
  "interprocess",
+ "libc",
  "postcard",
  "serde",
  "thiserror 2.0.21",

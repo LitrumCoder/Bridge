@@ -84,6 +84,24 @@ enum Command {
     Cancel {
         id: String,
     },
+    /// Accept an incoming transfer waiting for confirmation.
+    Accept {
+        id: String,
+    },
+    /// Decline an incoming transfer waiting for confirmation.
+    Decline {
+        id: String,
+    },
+    /// Recent daemon log entries.
+    Logs {
+        #[arg(long, default_value_t = 0)]
+        since: u64,
+    },
+    /// Enable or disable daemon autostart on login.
+    Autostart {
+        #[arg(value_parser = on_off)]
+        enabled: bool,
+    },
     /// Pause: the cursor and the clipboard stop crossing; files and MIDI keep working.
     Pause,
     Resume,
@@ -277,6 +295,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             action: ProfileAction::Forget { name },
         } => Request::ForgetProfile { name },
         Command::Cancel { id } => Request::CancelTransfer { id },
+        Command::Accept { id } => Request::AcceptTransfer { id },
+        Command::Decline { id } => Request::DeclineTransfer { id },
+        Command::Logs { since } => Request::Logs { since },
+        Command::Autostart { enabled } => {
+            let Response::Settings(mut s) = call(Request::GetSettings).await? else {
+                return Err("unexpected reply".into());
+            };
+            s.autostart = enabled;
+            Request::UpdateSettings(s)
+        }
     };
     let response = call(request).await?;
     print_response(response, cli.json)
@@ -364,6 +392,87 @@ fn print_response(response: Response, as_json: bool) -> Result<(), String> {
                 for e in &events {
                     println!("{e:?}");
                 }
+            }
+        }
+        Response::Subscribed => println!("subscribed"),
+        Response::Event(e) => println!("{e:?}"),
+        Response::Logs { next, entries } => {
+            if as_json {
+                println!(
+                    "{}",
+                    json!({
+                        "next": next,
+                        "entries": entries.iter().map(|e| json!({
+                            "seq": e.seq,
+                            "timestamp_ms": e.timestamp_ms,
+                            "level": e.level,
+                            "target": e.target,
+                            "message": e.message,
+                        })).collect::<Vec<_>>()
+                    })
+                );
+            } else {
+                for e in &entries {
+                    println!("[{}] {} {}: {}", e.seq, e.level, e.target, e.message);
+                }
+            }
+        }
+        Response::Settings(s) => {
+            if as_json {
+                println!(
+                    "{}",
+                    json!({
+                        "autostart": s.autostart,
+                        "hide_name": s.hide_name,
+                        "download_dir": s.download_dir,
+                        "confirm_incoming_files": s.confirm_incoming_files,
+                        "swap_ctrl_cmd": s.swap_ctrl_cmd,
+                        "midi_buffer_ms": s.midi_buffer_ms,
+                        "midi_adaptive": s.midi_adaptive,
+                        "midi_allowed_ports": s.midi_allowed_ports,
+                    })
+                );
+            } else {
+                println!(
+                    "autostart={} hide_name={} confirm_incoming_files={} download_dir={}",
+                    s.autostart, s.hide_name, s.confirm_incoming_files, s.download_dir
+                );
+            }
+        }
+        Response::Capabilities(c) => {
+            if as_json {
+                println!(
+                    "{}",
+                    json!({
+                        "os": c.os,
+                        "session": c.session,
+                        "input_capture": c.input_capture,
+                        "input_inject": c.input_inject,
+                        "clipboard": c.clipboard,
+                        "drag": c.drag,
+                        "midi": c.midi,
+                        "hotkey_fallback_needed": c.hotkey_fallback_needed,
+                        "notes": c.notes,
+                    })
+                );
+            } else {
+                println!(
+                    "{}/{} input={}/{} clipboard={} drag={} midi={}",
+                    c.os, c.session, c.input_capture, c.input_inject, c.clipboard, c.drag, c.midi
+                );
+                for n in &c.notes {
+                    println!("  note: {n}");
+                }
+            }
+        }
+        Response::MidiPorts(ports) => {
+            for p in &ports {
+                println!(
+                    "{} ({}) shared={}",
+                    p.name,
+                    if p.is_input { "in" } else { "out" },
+                    p.shared
+                );
             }
         }
         Response::Profiles(list) => {

@@ -35,5 +35,8 @@ ring = "0.17.14"
 serde = { workspace = true, features = ["derive"] }
 toml = "1.1.8"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [lints]
 workspace = true

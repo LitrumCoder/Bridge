@@ -47,6 +47,7 @@ pub enum NodeEvent {
         reason: String,
     },
     Nearby(DiscoveryEvent),
+    StateChanged(DeviceState),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -250,6 +251,8 @@ impl NodeBuilder {
                 listen,
                 bulk: self.bulk.clone(),
                 left: std::sync::atomic::AtomicBool::new(false),
+                name: self.name.clone(),
+                hide_name: std::sync::atomic::AtomicBool::new(self.hide_name),
                 advertisement: Mutex::new(None),
             }),
         };
@@ -310,6 +313,8 @@ struct Inner {
     bulk: Arc<BulkHub>,
     /// The device left the group: no dialling, incoming connections refused.
     left: std::sync::atomic::AtomicBool,
+    name: String,
+    hide_name: std::sync::atomic::AtomicBool,
     advertisement: Mutex<Option<Advertisement>>,
 }
 
@@ -384,6 +389,27 @@ impl NodeHandle {
     /// Pause, resume, leave the group or rejoin it (ARCHITECTURE §4.2).
     pub fn set_state(&self, cmd: StateCommand) {
         let _ = self.inner.input.send(Input::State(cmd));
+    }
+
+    /// Updates whether the mDNS advertisement includes this device's name.
+    pub fn set_hide_name(&self, hide: bool) {
+        self.inner
+            .hide_name
+            .store(hide, std::sync::atomic::Ordering::Release);
+        let Some(d) = &self.inner.discovery else {
+            return;
+        };
+        let mut ad = self
+            .inner
+            .advertisement
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(ad) = ad.as_mut() {
+            ad.name = (!hide).then(|| self.inner.name.clone());
+            if let Err(e) = d.advertise(ad) {
+                debug!("cannot update the announcement: {e}");
+            }
+        }
     }
 
     /// What the network monitor sees now (`None`: no default route).
@@ -1354,6 +1380,7 @@ impl Driver {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .network_profile = self.machine.current_profile().map(|p| p.name.clone());
+        let _ = self.events.send(NodeEvent::StateChanged(state));
     }
 
     fn save_profiles(&self) {

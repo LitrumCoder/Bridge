@@ -191,6 +191,43 @@ impl InputRouter {
         self.drag_active = active;
     }
 
+    pub fn set_hotkeys(&mut self, hotkeys: Hotkeys) {
+        self.hotkeys = hotkeys;
+    }
+
+    /// Switches input focus directly to `peer` (or back to local when `None`).
+    pub fn switch_to(&mut self, peer: Option<DeviceId>) {
+        let Some(device) = peer else {
+            self.return_local(ReturnReason::Hotkey);
+            return;
+        };
+        if device == self.me {
+            self.return_local(ReturnReason::Hotkey);
+            return;
+        }
+        if !self.available.contains(&device) || self.current_peer() == Some(device) {
+            return;
+        }
+        let pos = if let Some(s) = self.layout.device_screens(device).next() {
+            let (cx, cy) = s.center();
+            CursorPos {
+                screen: s.r#ref(),
+                x: cx,
+                y: cy,
+            }
+        } else {
+            CursorPos {
+                screen: super::geometry::ScreenRef { device, screen: 0 },
+                x: 0.0,
+                y: 0.0,
+            }
+        };
+        if let Target::Remote { peer: prev, .. } = self.target {
+            self.leave_peer(prev);
+        }
+        self.enter(device, pos);
+    }
+
     pub fn current_peer(&self) -> Option<DeviceId> {
         match self.target {
             Target::Remote { peer, .. } => Some(peer),

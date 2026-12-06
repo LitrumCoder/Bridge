@@ -1,24 +1,34 @@
 #![allow(clippy::print_stderr)]
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use bridge_core::input::RouterEvent;
-use bridge_daemon::{NodeBuilder, Services, TrustStore, bind_transport, ipc_handler};
+use bridge_core::midi::JitterConfig;
+use bridge_daemon::{
+    AUTOSTART_ID, LogLayer, NodeBuilder, NodeEvent, Services, TrustStore, autostart,
+    bind_transport, config, ipc_handler, transfer_entry,
+};
 use bridge_discovery::MdnsDiscovery;
 use bridge_feature_clipboard::{ClipboardConfig, ClipboardFeature};
-use bridge_feature_files::{CursorEvent, DragWiring, FilesConfig, FilesFeature};
+use bridge_feature_files::{CursorEvent, DragWiring, FilesConfig, FilesEvent, FilesFeature};
 use bridge_feature_input::{InputConfig, InputFeature, Wake};
 use bridge_feature_midi::{MidiConfig, MidiFeature};
-use bridge_ipc::UiEvent;
-use bridge_ipc::{IpcClient, IpcServer, default_endpoint};
-use bridge_protocol::DeviceId;
+use bridge_ipc::{IpcClient, IpcServer, PlatformCaps, UiEvent, default_endpoint};
+use bridge_platform::{
+    CaptureSink, InputCapture, InputInjector, LocalScreen, Platform, PlatformError, ScreenInfo,
+};
+use bridge_protocol::input::{HidUsage, LayoutTag, LockState, MouseButton};
+use bridge_protocol::{DeviceId, FeatureId};
 use bridge_transport::DeviceIdentity;
 use clap::Parser;
 use tokio::sync::Notify;
 use tracing::{info, warn};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 #[derive(Parser)]
 #[command(name = "bridged", version, about = "Bridge background service")]
@@ -62,13 +72,15 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+    let services = Services::default();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(LogLayer::new(services.logs.clone()))
         .init();
-    match run(Args::parse()).await {
+    match run(Args::parse(), services).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("bridged: {e}");
@@ -77,7 +89,84 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> Result<(), String> {
+fn detect_session() -> String {
+    if cfg!(windows) {
+        "windows".into()
+    } else if cfg!(target_os = "macos") {
+        "macos".into()
+    } else {
+        let force_x11 = std::env::var("BRIDGE_INPUT_BACKEND").is_ok_and(|v| v == "x11");
+        if !force_x11
+            && (std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland")
+                || std::env::var_os("WAYLAND_DISPLAY").is_some())
+        {
+            "wayland".into()
+        } else {
+            "x11".into()
+        }
+    }
+}
+
+struct FallbackCapture;
+impl InputCapture for FallbackCapture {
+    fn start(&self, _sink: Arc<dyn CaptureSink>) -> Result<(), PlatformError> {
+        Ok(())
+    }
+    fn set_grab(&self, _grab: bool) {}
+    fn warp(&self, _x: i32, _y: i32) {}
+    fn stop(&self) {}
+}
+
+struct FallbackInjector;
+impl InputInjector for FallbackInjector {
+    fn move_abs(&self, _screen: u32, _x: i32, _y: i32) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn move_rel(&self, _dx: i32, _dy: i32) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn key(&self, _usage: HidUsage, _down: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn button(&self, _button: MouseButton, _down: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn wheel(&self, _dx: i32, _dy: i32) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn text(&self, _text: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn set_layout(&self, _tag: &LayoutTag) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("fallback input mode".into()))
+    }
+    fn set_locks(&self, _locks: LockState) -> Result<(), PlatformError> {
+        Ok(())
+    }
+}
+
+struct FallbackScreens;
+impl ScreenInfo for FallbackScreens {
+    fn screens(&self) -> Vec<LocalScreen> {
+        Vec::new()
+    }
+    fn layout_tag(&self) -> Option<LayoutTag> {
+        None
+    }
+    fn locks(&self) -> LockState {
+        LockState::default()
+    }
+}
+
+fn fallback_platform() -> Platform {
+    Platform {
+        capture: Arc::new(FallbackCapture),
+        injector: Arc::new(FallbackInjector),
+        screens: Arc::new(FallbackScreens),
+    }
+}
+
+async fn run(args: Args, mut services: Services) -> Result<(), String> {
     let endpoint = args.ipc.clone().unwrap_or_else(default_endpoint);
     if IpcClient::connect(&endpoint).await.is_ok() {
         return Err("another bridged is already running for this user".into());
@@ -96,112 +185,187 @@ async fn run(args: Args) -> Result<(), String> {
     let trust =
         TrustStore::open(&data_dir.join("trust.toml")).map_err(|e| format!("trust store: {e}"))?;
 
+    let config_path = data_dir.join("config.toml");
+    let mut cfg = config::load(&config_path);
+    if args.hide_name {
+        cfg.hide_name = true;
+    }
+    let default_downloads = args
+        .download_dir
+        .clone()
+        .or_else(|| (!cfg.download_dir.is_empty()).then(|| PathBuf::from(&cfg.download_dir)))
+        .or_else(|| {
+            directories::UserDirs::new().and_then(|u| u.download_dir().map(|d| d.join("Bridge")))
+        })
+        .unwrap_or_else(|| data_dir.join("received"));
+
+    let settings = cfg
+        .clone()
+        .into_settings(autostart::is_enabled(AUTOSTART_ID), &default_downloads);
+    services.config_path = Some(config_path);
+    services.autostart_exe = std::env::current_exe().ok();
+    *services.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings.clone();
+
+    let mut caps = PlatformCaps {
+        os: std::env::consts::OS.to_owned(),
+        session: detect_session(),
+        ..PlatformCaps::default()
+    };
+
     let name = args.name.unwrap_or_else(host_name);
     let transport =
         bind_transport(args.listen, identity, trust.clone()).map_err(|e| e.to_string())?;
     let profiles_path = data_dir.join("profiles.toml");
     let mut builder = NodeBuilder::new(name.clone(), trust)
-        .hide_name(args.hide_name)
+        .hide_name(settings.hide_name)
         .profiles(
             bridge_daemon::profiles::load(&profiles_path),
             Some(profiles_path),
         );
-    let mut services = Services::default();
+
     let mut files = None;
     if !args.no_files {
-        let post = builder
-            .local_sender(bridge_protocol::FeatureId::FILES)
-            .into_post();
+        let post = builder.local_sender(FeatureId::FILES).into_post();
         let (link, incoming) = builder.bulk();
-        let downloads = args
-            .download_dir
-            .clone()
-            .or_else(|| {
-                directories::UserDirs::new()
-                    .and_then(|u| u.download_dir().map(|d| d.join("Bridge")))
-            })
-            .unwrap_or_else(|| data_dir.join("received"));
-        let mut config = FilesConfig::new(downloads);
-        config.staging_dir = data_dir.join("staging");
-        let (feature, handle) = FilesFeature::new(config, link, incoming, post);
+        let mut fcfg = FilesConfig::new(PathBuf::from(&settings.download_dir));
+        fcfg.staging_dir = data_dir.join("staging");
+        fcfg.confirm_incoming = settings.confirm_incoming_files;
+        let (mut feature, handle) = FilesFeature::new(fcfg, link, incoming, post);
+        let ui_events = services.events.clone();
+        feature = feature.on_event(Arc::new(move |ev| match ev {
+            FilesEvent::IncomingOffer {
+                id,
+                peer,
+                items,
+                bytes,
+                names,
+            } => {
+                ui_events.push(UiEvent::IncomingTransfer {
+                    id: id.to_string(),
+                    device: peer,
+                    items,
+                    bytes,
+                    names,
+                });
+            }
+            FilesEvent::Updated(status) => {
+                ui_events.push(UiEvent::TransferUpdated(transfer_entry(status)));
+            }
+        }));
         services.files = Some(handle);
         files = Some(feature);
     }
+
     let mut screens_source = None;
+    let hotkeys = config::parse_hotkeys(&settings.hotkeys).unwrap_or_default();
+    let input_cfg = InputConfig {
+        swap_ctrl_cmd: settings.swap_ctrl_cmd,
+        hotkeys,
+    };
+
     if !args.no_input {
         match bridge_platform::native() {
             Ok(platform) => {
-                let local = builder.local_sender(bridge_protocol::FeatureId::INPUT);
+                caps.input_capture = true;
+                caps.input_inject = true;
+                let local = builder.local_sender(FeatureId::INPUT);
                 let screens = platform.screens.clone();
-                let mut feature = InputFeature::new(
-                    id,
-                    platform,
-                    InputConfig::default(),
-                    Arc::new(move || local.post(Wake)),
-                )
-                .map_err(|e| format!("input: {e}"))?;
+                let mut feature =
+                    InputFeature::new(id, platform, input_cfg, Arc::new(move || local.post(Wake)))
+                        .map_err(|e| format!("input: {e}"))?;
+                services.input = Some(feature.control());
                 if let Some(f) = files.take() {
-                    files = Some(with_drag(f, &feature));
+                    let (wired, has_drag) = with_drag(f, &feature);
+                    caps.drag = has_drag;
+                    files = Some(wired);
                 }
-                let (files_events, ui) = (services.files.clone(), services.events.clone());
-                feature = feature.on_router_event(Arc::new(move |e| {
-                    let ev = match e {
-                        RouterEvent::Entered { peer } => {
-                            if let Some(h) = &files_events {
-                                h.cursor(CursorEvent::Entered(*peer));
-                            }
-                            UiEvent::Entered { device: *peer }
-                        }
-                        RouterEvent::Returned { .. } => {
-                            if let Some(h) = &files_events {
-                                h.cursor(CursorEvent::Returned);
-                            }
-                            UiEvent::Returned
-                        }
-                        RouterEvent::Locked(on) => UiEvent::Locked(*on),
-                        RouterEvent::Shake { device } => UiEvent::Shake { device: *device },
-                    };
-                    ui.push(ev);
-                }));
+                feature = wire_router_events(feature, &services);
                 builder = builder
                     .screens(screens.screens())
                     .feature(feature)
                     .map_err(|e| e.to_string())?;
                 screens_source = Some(screens);
             }
-            Err(e) => warn!("mouse and keyboard sharing is unavailable: {e}"),
+            Err(e) => {
+                warn!("mouse and keyboard sharing is unavailable: {e}");
+                caps.notes.push(format!("Input: {e}"));
+                if caps.session == "wayland" {
+                    caps.hotkey_fallback_needed = true;
+                    let local = builder.local_sender(FeatureId::INPUT);
+                    if let Ok(mut feature) = InputFeature::new(
+                        id,
+                        fallback_platform(),
+                        input_cfg,
+                        Arc::new(move || local.post(Wake)),
+                    ) {
+                        services.input = Some(feature.control());
+                        feature = wire_router_events(feature, &services);
+                        builder = builder.feature(feature).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
         }
     }
+
     if let Some(f) = files {
         builder = builder.feature(f).map_err(|e| e.to_string())?;
     }
+
     if !args.no_midi {
         match bridge_platform::native_midi() {
             Ok(ports) => {
-                let post = builder
-                    .local_sender(bridge_protocol::FeatureId::MIDI)
-                    .into_post();
-                let (feature, stats) = MidiFeature::new(ports, MidiConfig::new(name.clone()), post);
+                caps.midi = true;
+                let post = builder.local_sender(FeatureId::MIDI).into_post();
+                let mut mcfg = MidiConfig::new(name.clone());
+                mcfg.jitter = JitterConfig {
+                    buffer_us: u64::from(settings.midi_buffer_ms) * 1_000,
+                    adaptive: settings.midi_adaptive,
+                    ..JitterConfig::default()
+                };
+                if !settings.midi_allowed_ports.is_empty() {
+                    mcfg.allowed_ports = Some(
+                        settings
+                            .midi_allowed_ports
+                            .iter()
+                            .cloned()
+                            .collect::<HashSet<_>>(),
+                    );
+                }
+                let (feature, stats) = MidiFeature::new(ports, mcfg, post);
                 services.midi = Some(stats);
                 builder = builder.feature(feature).map_err(|e| e.to_string())?;
             }
-            Err(e) => warn!("MIDI forwarding is unavailable: {e}"),
+            Err(e) => {
+                warn!("MIDI forwarding is unavailable: {e}");
+                caps.notes.push(format!("MIDI: {e}"));
+            }
         }
     }
+
     if !args.no_clipboard {
         match bridge_platform::native_clipboard() {
             Ok(clipboard) => {
-                let post = builder
-                    .local_sender(bridge_protocol::FeatureId::CLIPBOARD)
-                    .into_post();
+                let post = builder.local_sender(FeatureId::CLIPBOARD).into_post();
                 match ClipboardFeature::new(clipboard, ClipboardConfig::default(), post) {
-                    Ok(f) => builder = builder.feature(f).map_err(|e| e.to_string())?,
-                    Err(e) => warn!("clipboard sharing is unavailable: {e}"),
+                    Ok(f) => {
+                        caps.clipboard = true;
+                        builder = builder.feature(f).map_err(|e| e.to_string())?;
+                    }
+                    Err(e) => {
+                        warn!("clipboard sharing is unavailable: {e}");
+                        caps.notes.push(format!("Clipboard: {e}"));
+                    }
                 }
             }
-            Err(e) => warn!("clipboard sharing is unavailable: {e}"),
+            Err(e) => {
+                warn!("clipboard sharing is unavailable: {e}");
+                caps.notes.push(format!("Clipboard: {e}"));
+            }
         }
     }
+
+    services.caps = caps;
+
     if !args.no_mdns {
         match MdnsDiscovery::start(id) {
             Ok(d) => builder = builder.discovery(d),
@@ -210,6 +374,18 @@ async fn run(args: Args) -> Result<(), String> {
     }
     let node = builder.start(transport).map_err(|e| e.to_string())?;
     info!(device = %id.to_base32(), %name, listen = %node.status().listen, "bridged started");
+
+    {
+        let mut rx = node.subscribe();
+        let ui = services.events.clone();
+        tokio::spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                if let NodeEvent::StateChanged(s) = ev {
+                    ui.push(UiEvent::StateChanged(s));
+                }
+            }
+        });
+    }
 
     for c in &args.connect {
         let (addr, peer) = c
@@ -268,7 +444,11 @@ async fn run(args: Args) -> Result<(), String> {
 
     let shutdown = Arc::new(Notify::new());
     let server = IpcServer::bind(&endpoint).map_err(|e| format!("ipc endpoint {endpoint}: {e}"))?;
-    tokio::spawn(server.serve(ipc_handler(node.clone(), shutdown.clone(), services)));
+    let events_tx = services.events.sender();
+    tokio::spawn(server.serve_with_events(
+        ipc_handler(node.clone(), shutdown.clone(), services),
+        events_tx,
+    ));
 
     tokio::select! {
         _ = shutdown.notified() => info!("shutdown requested over ipc"),
@@ -278,19 +458,45 @@ async fn run(args: Args) -> Result<(), String> {
     Ok(())
 }
 
+fn wire_router_events(feature: InputFeature, services: &Services) -> InputFeature {
+    let (files_events, ui) = (services.files.clone(), services.events.clone());
+    feature.on_router_event(Arc::new(move |e| {
+        let ev = match e {
+            RouterEvent::Entered { peer } => {
+                if let Some(h) = &files_events {
+                    h.cursor(CursorEvent::Entered(*peer));
+                }
+                UiEvent::Entered { device: *peer }
+            }
+            RouterEvent::Returned { .. } => {
+                if let Some(h) = &files_events {
+                    h.cursor(CursorEvent::Returned);
+                }
+                UiEvent::Returned
+            }
+            RouterEvent::Locked(on) => UiEvent::Locked(*on),
+            RouterEvent::Shake { device } => UiEvent::Shake { device: *device },
+        };
+        ui.push(ev);
+    }))
+}
+
 /// Dragging files across edges needs both the OS drag services and the input router.
-fn with_drag(files: FilesFeature, input: &InputFeature) -> FilesFeature {
+fn with_drag(files: FilesFeature, input: &InputFeature) -> (FilesFeature, bool) {
     let control = input.control();
     let set_drag_active = Arc::new(move |on| control.set_drag_active(on));
     match bridge_platform::native_drag() {
-        Ok((source, target)) => files.with_drag(DragWiring {
-            source,
-            target: Some(target),
-            set_drag_active,
-        }),
+        Ok((source, target)) => (
+            files.with_drag(DragWiring {
+                source,
+                target: Some(target),
+                set_drag_active,
+            }),
+            true,
+        ),
         Err(e) => {
             warn!("dragging files across devices is unavailable: {e}; dropped files are saved");
-            files
+            (files, false)
         }
     }
 }

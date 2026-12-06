@@ -34,6 +34,8 @@ pub struct MidiConfig {
     pub jitter: JitterConfig,
     /// How long a lost peer's ports stay open (silent) waiting for it to come back.
     pub linger: Duration,
+    /// When `Some`, only ports whose name is in the set are shared.
+    pub allowed_ports: Option<HashSet<String>>,
 }
 
 impl MidiConfig {
@@ -43,6 +45,7 @@ impl MidiConfig {
             share: true,
             jitter: JitterConfig::default(),
             linger: Duration::from_secs(10),
+            allowed_ports: None,
         }
     }
 }
@@ -61,6 +64,7 @@ enum Cmd {
     },
     Silence(Key),
     Close(Key),
+    SetJitter(JitterConfig),
 }
 
 struct Stream {
@@ -91,7 +95,7 @@ fn play_out(s: &mut Stream, msg: &[u8]) {
 }
 
 /// The playback thread: sleeps until the next event is due, then sends it.
-fn player(rx: Receiver<Cmd>, epoch: Instant, config: JitterConfig, stats: StatsMap) {
+fn player(rx: Receiver<Cmd>, epoch: Instant, mut config: JitterConfig, stats: StatsMap) {
     bridge_platform::fine_timers();
     let mut streams: HashMap<Key, Stream> = HashMap::new();
     loop {
@@ -165,6 +169,14 @@ fn player(rx: Receiver<Cmd>, epoch: Instant, config: JitterConfig, stats: StatsM
                 }
                 stats.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             }
+            Some(Cmd::SetJitter(new_cfg)) => {
+                config = new_cfg;
+                let mut g = stats.lock().unwrap_or_else(|p| p.into_inner());
+                for (key, s) in &mut streams {
+                    s.jitter.set_config(config);
+                    g.insert(*key, s.jitter.stats());
+                }
+            }
             None => {}
         }
         let now = micros_since(epoch);
@@ -187,6 +199,10 @@ enum Local {
         port: u16,
         at: Instant,
         msg: Vec<u8>,
+    },
+    UpdateConfig {
+        jitter: JitterConfig,
+        allowed_ports: Option<HashSet<String>>,
     },
 }
 
@@ -239,10 +255,13 @@ struct PeerPorts {
     lost_at: Option<Micros>,
 }
 
-/// Statistics for the UI and tests.
+/// Statistics and runtime configuration for the UI and tests.
 #[derive(Clone)]
 pub struct MidiHandle {
     stats: StatsMap,
+    ports: Arc<dyn MidiPorts>,
+    allowed: Arc<Mutex<Option<HashSet<String>>>>,
+    post: LocalPost,
 }
 
 impl MidiHandle {
@@ -259,12 +278,41 @@ impl MidiHandle {
             })
             .collect()
     }
+
+    /// `(name, is_input, shared)` for every local MIDI port.
+    pub fn list_ports(&self) -> Vec<(String, bool, bool)> {
+        let allowed = self.allowed.lock().unwrap_or_else(|p| p.into_inner());
+        let is_shared = |name: &str| allowed.as_ref().is_none_or(|set| set.contains(name));
+        let mut out: Vec<(String, bool, bool)> = self
+            .ports
+            .inputs()
+            .into_iter()
+            .map(|n| {
+                let s = is_shared(&n);
+                (n, true, s)
+            })
+            .collect();
+        out.extend(self.ports.outputs().into_iter().map(|n| {
+            let s = is_shared(&n);
+            (n, false, s)
+        }));
+        out
+    }
+
+    pub fn update_config(&self, jitter: JitterConfig, allowed_ports: Option<HashSet<String>>) {
+        *self.allowed.lock().unwrap_or_else(|p| p.into_inner()) = allowed_ports.clone();
+        (self.post)(Box::new(Local::UpdateConfig {
+            jitter,
+            allowed_ports,
+        }));
+    }
 }
 
 pub struct MidiFeature {
     ports: Arc<dyn MidiPorts>,
     post: LocalPost,
     config: MidiConfig,
+    allowed: Arc<Mutex<Option<HashSet<String>>>>,
     own: Vec<Own>,
     /// Local instrument outputs by port id.
     outputs: HashMap<u16, String>,
@@ -288,10 +336,12 @@ impl MidiFeature {
         let _ = std::thread::Builder::new()
             .name("bridge-midi-player".into())
             .spawn(move || player(rx, epoch, jitter, s));
+        let allowed = Arc::new(Mutex::new(config.allowed_ports.clone()));
         let mut f = Self {
-            ports,
-            post,
+            ports: ports.clone(),
+            post: post.clone(),
             config,
+            allowed: allowed.clone(),
             own: Vec::new(),
             outputs: HashMap::new(),
             opened: HashSet::new(),
@@ -302,14 +352,34 @@ impl MidiFeature {
         if f.config.share {
             f.share_local();
         }
-        (f, MidiHandle { stats })
+        (
+            f,
+            MidiHandle {
+                stats,
+                ports,
+                allowed,
+                post,
+            },
+        )
     }
 
-    /// Opens every local input and output for sharing; ids are stable per name order.
+    fn is_port_allowed(&self, name: &str) -> bool {
+        self.config
+            .allowed_ports
+            .as_ref()
+            .is_none_or(|set| set.contains(name))
+    }
+
+    /// Opens every allowed local input and output for sharing; ids are stable per name order.
     fn share_local(&mut self) {
+        self.own.clear();
+        self.outputs.clear();
         let mut id = 0u16;
         for name in self.ports.inputs() {
             id += 1;
+            if !self.is_port_allowed(&name) {
+                continue;
+            }
             let sink = Arc::new(Capture {
                 post: self.post.clone(),
                 port: id,
@@ -324,6 +394,9 @@ impl MidiFeature {
         }
         for name in self.ports.outputs() {
             id += 1;
+            if !self.is_port_allowed(&name) {
+                continue;
+            }
             self.own.push(Own {
                 info: port_info(id, &name, PortDirection::ToInstrument),
                 _input: None,
@@ -596,6 +669,29 @@ impl Feature for MidiFeature {
                     );
                 }
             }
+            Local::UpdateConfig {
+                jitter,
+                allowed_ports,
+            } => {
+                self.config.jitter = jitter;
+                self.config.allowed_ports = allowed_ports.clone();
+                *self.allowed.lock().unwrap_or_else(|p| p.into_inner()) = allowed_ports;
+                let _ = self.player.send(Cmd::SetJitter(jitter));
+                if self.config.share {
+                    self.share_local();
+                }
+                if let Some(m) = self.ports_message() {
+                    let peers: Vec<PeerId> = cx
+                        .peers()
+                        .iter()
+                        .filter(|p| p.allows_us)
+                        .map(|p| p.id)
+                        .collect();
+                    for peer in peers {
+                        Self::send(cx, peer, m.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -631,5 +727,75 @@ impl MidiFeature {
             self.opened.remove(&k);
             let _ = self.player.send(Cmd::Close(k));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bridge_platform::PlatformError;
+
+    struct DummyIn;
+    impl MidiIn for DummyIn {}
+    struct DummyOut;
+    impl MidiOut for DummyOut {
+        fn send(&mut self, _msg: &[u8]) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    struct FakePorts;
+    impl MidiPorts for FakePorts {
+        fn inputs(&self) -> Vec<String> {
+            vec!["Keystation".into(), "Pad".into()]
+        }
+        fn outputs(&self) -> Vec<String> {
+            vec!["Synth".into()]
+        }
+        fn open_input(
+            &self,
+            _name: &str,
+            _sink: Arc<dyn MidiSink>,
+        ) -> Result<Box<dyn MidiIn>, PlatformError> {
+            Ok(Box::new(DummyIn))
+        }
+        fn open_output(&self, _name: &str) -> Result<Box<dyn MidiOut>, PlatformError> {
+            Ok(Box::new(DummyOut))
+        }
+        fn virtual_source(&self, _name: &str) -> Result<Box<dyn MidiOut>, PlatformError> {
+            Ok(Box::new(DummyOut))
+        }
+        fn virtual_destination(
+            &self,
+            _name: &str,
+            _sink: Arc<dyn MidiSink>,
+        ) -> Result<Box<dyn MidiIn>, PlatformError> {
+            Ok(Box::new(DummyIn))
+        }
+    }
+
+    #[test]
+    fn selective_port_filtering_and_jitter_config() {
+        let mut cfg = MidiConfig::new("desk");
+        cfg.allowed_ports = Some(HashSet::from(["Keystation".into()]));
+        let (feat, handle) = MidiFeature::new(Arc::new(FakePorts), cfg, Arc::new(|_| {}));
+        assert_eq!(feat.own.len(), 1);
+        assert_eq!(feat.own[0].info.name.as_str(), "Keystation");
+        assert_eq!(
+            handle.list_ports(),
+            vec![
+                ("Keystation".into(), true, true),
+                ("Pad".into(), true, false),
+                ("Synth".into(), false, false),
+            ]
+        );
+
+        let mut jb = JitterBuffer::new(JitterConfig::default());
+        jb.set_config(JitterConfig {
+            buffer_us: 7_000,
+            adaptive: false,
+            max_buffer_us: 20_000,
+        });
+        assert_eq!(jb.stats().buffer_us, 7_000);
     }
 }

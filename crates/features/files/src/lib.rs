@@ -46,6 +46,8 @@ pub struct FilesConfig {
     pub stall: Duration,
     /// Where dragged files land while the drop target reads them (ADR-0008).
     pub staging_dir: PathBuf,
+    /// Ask the user before accepting non-drag incoming transfers.
+    pub confirm_incoming: bool,
 }
 
 impl FilesConfig {
@@ -57,6 +59,7 @@ impl FilesConfig {
             parallel: 4,
             stall: Duration::from_secs(30),
             staging_dir: std::env::temp_dir().join("bridge-staging"),
+            confirm_incoming: false,
         }
     }
 }
@@ -69,6 +72,7 @@ pub enum Direction {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TransferState {
+    Pending,
     Running,
     Done,
     Failed(String),
@@ -78,9 +82,23 @@ pub enum TransferState {
 
 impl TransferState {
     pub fn is_final(&self) -> bool {
-        *self != Self::Running
+        !matches!(self, Self::Pending | Self::Running)
     }
 }
+
+#[derive(Clone, Debug)]
+pub enum FilesEvent {
+    IncomingOffer {
+        id: TransferId,
+        peer: PeerId,
+        items: u32,
+        bytes: u64,
+        names: Vec<String>,
+    },
+    Updated(TransferStatus),
+}
+
+pub type FilesListener = Arc<dyn Fn(FilesEvent) + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct TransferStatus {
@@ -120,6 +138,22 @@ impl FilesHandle {
 
     pub fn cancel(&self, transfer: TransferId) {
         (self.post)(Box::new(Local::Cancel(transfer)));
+    }
+
+    pub fn accept(&self, transfer: TransferId) {
+        (self.post)(Box::new(Local::Accept(transfer)));
+    }
+
+    pub fn decline(&self, transfer: TransferId) {
+        (self.post)(Box::new(Local::Decline(transfer)));
+    }
+
+    pub fn set_confirm_incoming(&self, confirm: bool) {
+        (self.post)(Box::new(Local::SetConfirm(confirm)));
+    }
+
+    pub fn set_download_dir(&self, dir: PathBuf) {
+        (self.post)(Box::new(Local::SetDownloadDir(dir)));
     }
 
     pub fn transfers(&self) -> Vec<TransferStatus> {
@@ -170,6 +204,10 @@ enum Local {
         reply: oneshot::Sender<Result<TransferId, String>>,
     },
     Cancel(TransferId),
+    Accept(TransferId),
+    Decline(TransferId),
+    SetConfirm(bool),
+    SetDownloadDir(PathBuf),
     DragEntered(Vec<PathBuf>),
     DragWalked(Result<Walked, String>),
     DragLeft,
@@ -216,6 +254,7 @@ struct ItemProgress {
 struct In {
     peer: PeerId,
     drag: bool,
+    awaiting_confirm: bool,
     total: u32,
     bytes: u64,
     items: Vec<Item>,
@@ -242,6 +281,7 @@ pub struct FilesFeature {
     drag: Option<DragWiring>,
     pending_drag: Option<Walked>,
     active_drag: Option<TransferId>,
+    listener: Option<FilesListener>,
 }
 
 impl FilesFeature {
@@ -299,10 +339,22 @@ impl FilesFeature {
                 drag: None,
                 pending_drag: None,
                 active_drag: None,
+                listener: None,
                 dispatcher,
             },
             handle,
         )
+    }
+
+    pub fn on_event(mut self, listener: FilesListener) -> Self {
+        self.listener = Some(listener);
+        self
+    }
+
+    fn emit(&self, ev: FilesEvent) {
+        if let Some(l) = &self.listener {
+            l(ev);
+        }
     }
 
     fn send(cx: &mut FeatureCx<'_>, peer: PeerId, msg: FilesMessage) {
@@ -338,13 +390,20 @@ impl FilesFeature {
     }
 
     fn set_state(&self, id: TransferId, state: TransferState) {
-        if let Some((s, _)) = self
-            .status
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_mut(&id)
-        {
-            s.state = state;
+        let updated = {
+            let mut guard = self.status.lock().unwrap_or_else(|p| p.into_inner());
+            guard.get_mut(&id).map(|(s, p)| {
+                s.state = state;
+                let mut snap = s.clone();
+                snap.done_bytes = p.load(Ordering::Relaxed).min(snap.bytes);
+                if snap.state == TransferState::Done {
+                    snap.done_bytes = snap.bytes;
+                }
+                snap
+            })
+        };
+        if let Some(s) = updated {
+            self.emit(FilesEvent::Updated(s));
         }
     }
 
@@ -415,26 +474,22 @@ impl FilesFeature {
             );
         }
         let progress = Arc::new(AtomicU64::new(0));
+        let initial = TransferStatus {
+            id,
+            peer,
+            direction: Direction::Outgoing,
+            items: total,
+            bytes,
+            done_bytes: 0,
+            state: TransferState::Running,
+            resumed_bytes: 0,
+            names: top_names(&walked.items),
+        };
         self.status
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                id,
-                (
-                    TransferStatus {
-                        id,
-                        peer,
-                        direction: Direction::Outgoing,
-                        items: total,
-                        bytes,
-                        done_bytes: 0,
-                        state: TransferState::Running,
-                        resumed_bytes: 0,
-                        names: top_names(&walked.items),
-                    },
-                    progress.clone(),
-                ),
-            );
+            .insert(id, (initial.clone(), progress.clone()));
+        self.emit(FilesEvent::Updated(initial));
         self.outgoing.insert(
             id,
             Out {
@@ -580,6 +635,7 @@ impl FilesFeature {
             In {
                 peer,
                 drag,
+                awaiting_confirm: false,
                 total: o.items,
                 bytes: o.bytes,
                 items: Vec::new(),
@@ -590,6 +646,32 @@ impl FilesFeature {
                 progress,
             },
         );
+    }
+
+    fn start_preparing(&mut self, transfer: TransferId) {
+        let Some(t) = self.incoming.get(&transfer) else {
+            return;
+        };
+        let base = if t.drag {
+            self.config.staging_dir.join(transfer.to_string())
+        } else {
+            self.config.download_dir.clone()
+        };
+        let (items, policy, post) = (t.items.clone(), self.config.conflict, self.post.clone());
+        self.rt.spawn_blocking(move || {
+            let result = std::fs::create_dir_all(&base)
+                .ok()
+                .and_then(|()| destinations(&base, &items, policy))
+                .and_then(|dests| {
+                    for (item, dest) in items.iter().zip(&dests) {
+                        if let (ItemKind::Dir, Some(d)) = (item.kind, dest) {
+                            std::fs::create_dir_all(d).ok()?;
+                        }
+                    }
+                    Some(dests)
+                });
+            post(Box::new(Local::Prepared { transfer, result }));
+        });
     }
 
     fn on_items(&mut self, cx: &mut FeatureCx<'_>, peer: PeerId, m: Items) {
@@ -613,35 +695,36 @@ impl FilesFeature {
             self.decline(cx, m.transfer, DeclineReason::BadItems);
             return;
         }
-        if let Some((s, _)) = self
-            .status
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_mut(&m.transfer)
-        {
-            s.names = top_names(&t.items);
+        let names = top_names(&t.items);
+        let (total, bytes, drag) = (t.total, t.bytes, t.drag);
+        let confirm = !drag && self.config.confirm_incoming;
+        if confirm {
+            t.awaiting_confirm = true;
         }
-        let base = if t.drag {
-            self.config.staging_dir.join(m.transfer.to_string())
-        } else {
-            self.config.download_dir.clone()
+        let snap = {
+            let mut guard = self.status.lock().unwrap_or_else(|p| p.into_inner());
+            guard.get_mut(&m.transfer).map(|(s, _)| {
+                s.names = names.clone();
+                if confirm {
+                    s.state = TransferState::Pending;
+                }
+                s.clone()
+            })
         };
-        let (items, policy, post) = (t.items.clone(), self.config.conflict, self.post.clone());
-        let transfer = m.transfer;
-        self.rt.spawn_blocking(move || {
-            let result = std::fs::create_dir_all(&base)
-                .ok()
-                .and_then(|()| destinations(&base, &items, policy))
-                .and_then(|dests| {
-                    for (item, dest) in items.iter().zip(&dests) {
-                        if let (ItemKind::Dir, Some(d)) = (item.kind, dest) {
-                            std::fs::create_dir_all(d).ok()?;
-                        }
-                    }
-                    Some(dests)
-                });
-            post(Box::new(Local::Prepared { transfer, result }));
-        });
+        if let Some(s) = snap {
+            self.emit(FilesEvent::Updated(s));
+        }
+        if confirm {
+            self.emit(FilesEvent::IncomingOffer {
+                id: m.transfer,
+                peer,
+                items: total,
+                bytes,
+                names,
+            });
+            return;
+        }
+        self.start_preparing(m.transfer);
     }
 
     fn decline(&mut self, cx: &mut FeatureCx<'_>, transfer: TransferId, reason: DeclineReason) {
@@ -1269,6 +1352,22 @@ impl Feature for FilesFeature {
                 let _ = reply.send(r);
             }
             Local::Cancel(t) => self.cancel_local(cx, t),
+            Local::Accept(transfer) => {
+                if let Some(t) = self.incoming.get_mut(&transfer)
+                    && t.awaiting_confirm
+                {
+                    t.awaiting_confirm = false;
+                    self.set_state(transfer, TransferState::Running);
+                    self.start_preparing(transfer);
+                }
+            }
+            Local::Decline(transfer) => {
+                if self.incoming.contains_key(&transfer) {
+                    self.decline(cx, transfer, DeclineReason::NotAllowed);
+                }
+            }
+            Local::SetConfirm(confirm) => self.config.confirm_incoming = confirm,
+            Local::SetDownloadDir(dir) => self.config.download_dir = dir,
             Local::DragEntered(paths) => {
                 let post = self.post.clone();
                 self.rt

@@ -3,13 +3,18 @@
   import { daemon } from '../lib/daemon.svelte';
   import { expect, qrSvg } from '../lib/ipc';
   import { settings } from '../lib/settings.svelte';
-  import { type DeviceEntry, PERMISSIONS } from '../lib/types';
+  import { type DeviceEntry, type PairTarget, PERMISSIONS } from '../lib/types';
 
   const t = $derived(settings.t);
   let invite = $state<{ code: string; qr: string; expires: number } | null>(null);
   let target = $state('');
   let code = $state('');
   let paired = $state<string | null>(null);
+
+  const isUri = $derived(target.trim().startsWith('bridge://'));
+  const canPair = $derived(
+    target.trim().length > 0 && (isUri || code.replace(/\s/g, '').length === 6),
+  );
 
   async function showCode() {
     const r = await daemon.run('OpenPairing');
@@ -18,14 +23,28 @@
     invite = { code: i.code, qr: await qrSvg(i.qr_uri).catch(() => ''), expires: i.expires_secs };
   }
 
+  async function closeCode() {
+    await daemon.run('ClosePairing');
+    invite = null;
+  }
+
   async function pair() {
-    const addr = /^[\d.]+:\d+$|^\[.*\]:\d+$/.test(target.trim());
+    const raw = target.trim();
+    let pairTarget: PairTarget;
+    if (raw.startsWith('bridge://')) {
+      pairTarget = { Uri: raw };
+    } else if (/^[\d.]+:\d+$|^\[.*\]:\d+$/.test(raw)) {
+      pairTarget = { Address: raw };
+    } else {
+      pairTarget = { Nearby: raw };
+    }
     const r = await daemon.run({
-      Pair: { target: addr ? { Address: target.trim() } : { Nearby: target.trim() }, code: code.replace(/\s/g, '') },
+      Pair: { target: pairTarget, code: isUri ? '' : code.replace(/\s/g, '') },
     });
     if (r) {
       paired = fingerprint(expect(r, 'Paired').device);
       code = '';
+      target = '';
     }
   }
 
@@ -84,12 +103,17 @@
 <div class="card">
   <div class="row">
     <input placeholder={t.devices.pairTarget} bind:value={target} aria-label={t.devices.pairTarget} />
-    <input placeholder="000 000" bind:value={code} size="8" aria-label={t.devices.pairCode} />
-    <button class="primary" disabled={!target || code.replace(/\s/g, '').length !== 6} onclick={pair}>{t.devices.pairWith}</button>
+    {#if !isUri}
+      <input placeholder="000 000" bind:value={code} size="8" aria-label={t.devices.pairCode} />
+    {/if}
+    <button class="primary" disabled={!canPair} onclick={pair}>{t.devices.pairWith}</button>
     {#if paired}<span class="muted">{t.devices.pairDone}: {paired}</span>{/if}
   </div>
   <div class="row" style="margin-top:8px">
     <button onclick={showCode} data-testid="show-code">{t.devices.pairShow}</button>
+    {#if invite}
+      <button onclick={closeCode} data-testid="close-code">{t.devices.pairClose}</button>
+    {/if}
   </div>
   {#if invite}
     <div class="row" style="margin-top:8px">

@@ -284,3 +284,57 @@ async fn a_device_that_does_not_accept_files_gets_none() {
     );
     assert!(!p.inbox.join("x.txt").exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn incoming_transfers_wait_for_confirmation_when_enabled() {
+    let p = pair("confirm", None, |c| c.confirm_incoming = true).await;
+    let src = scratch("confirm-src");
+    std::fs::write(src.join("ok.txt"), b"accepted payload").unwrap();
+    std::fs::write(src.join("no.txt"), b"declined payload").unwrap();
+
+    let id1 = p.fa.send(p.b.id, vec![src.join("ok.txt")]).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while p
+            .fb
+            .get(id1)
+            .is_none_or(|s| s.state != TransferState::Pending)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!p.inbox.join("ok.txt").exists());
+    p.fb.accept(id1);
+    let done = p.fb.wait(id1, WAIT).await.unwrap();
+    assert_eq!(done.state, TransferState::Done);
+    assert_eq!(
+        std::fs::read(p.inbox.join("ok.txt")).unwrap(),
+        b"accepted payload"
+    );
+
+    let id2 = p.fa.send(p.b.id, vec![src.join("no.txt")]).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while p
+            .fb
+            .get(id2)
+            .is_none_or(|s| s.state != TransferState::Pending)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    p.fb.decline(id2);
+    let declined_b = p.fb.wait(id2, WAIT).await.unwrap();
+    let declined_a = p.fa.wait(id2, WAIT).await.unwrap();
+    assert_eq!(
+        declined_b.state,
+        TransferState::Declined(bridge_protocol::files::DeclineReason::NotAllowed)
+    );
+    assert_eq!(
+        declined_a.state,
+        TransferState::Declined(bridge_protocol::files::DeclineReason::NotAllowed)
+    );
+    assert!(!p.inbox.join("no.txt").exists());
+}

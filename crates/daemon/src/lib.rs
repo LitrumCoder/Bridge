@@ -1,59 +1,113 @@
 //! Node assembly: wires transport, discovery, platform services and features together,
 //! and serves the local IPC API.
 
+pub mod autostart;
 mod bulk;
+pub mod config;
+pub mod logbuf;
 mod node;
 mod pairing_uri;
 pub mod profiles;
 mod trust;
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use bridge_core::PairingSecret;
+use bridge_core::input::CaptureEvent;
+use bridge_core::midi::JitterConfig;
 use bridge_core::state::StateCommand;
 use bridge_feature_files::{Direction, FilesHandle, TransferState, TransferStatus};
+use bridge_feature_input::InputControl;
 use bridge_ipc::{
-    DeviceEntry, IpcHandler, MidiStreamEntry, NearbyEntry, PairTarget, ProfileEntry, Request,
-    Response, TransferEntry, UiEvent,
+    DaemonSettings, DeviceEntry, FallbackInput, IpcHandler, MidiPortInfo, MidiStreamEntry,
+    NearbyEntry, PairTarget, PlatformCaps, ProfileEntry, Request, Response, TransferEntry, UiEvent,
 };
+use bridge_protocol::input::{HidUsage, MouseButton};
 use bridge_protocol::{DeviceId, PermissionId};
 use bridge_transport::ExpectedPeer;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 
+pub use logbuf::{LogBuffer, LogLayer};
 pub use node::{LocalSender, NodeBuilder, NodeError, NodeEvent, NodeHandle, bind_transport};
 pub use pairing_uri::{PairingInvite, QrPayload, parse_pairing_uri};
 pub use trust::{ALL_PERMISSIONS, TrustStore, TrustedPeer, unix_now};
 
-// TODO(M9): autostart registration.
+pub const AUTOSTART_ID: &str = "BridgeDaemon";
 
-/// Feature handles the IPC API reaches into.
-#[derive(Clone, Default)]
+/// Feature handles and runtime metadata the IPC API reaches into.
+#[derive(Clone)]
 pub struct Services {
     pub files: Option<FilesHandle>,
     pub midi: Option<bridge_feature_midi::MidiHandle>,
+    pub input: Option<InputControl>,
     pub events: UiEvents,
+    pub logs: LogBuffer,
+    pub caps: PlatformCaps,
+    pub config_path: Option<PathBuf>,
+    pub settings: Arc<Mutex<DaemonSettings>>,
+    pub autostart_exe: Option<PathBuf>,
 }
 
-/// The last router events, numbered, for UIs that poll.
-#[derive(Clone, Default)]
-pub struct UiEvents(Arc<std::sync::Mutex<EventLog>>);
+impl Default for Services {
+    fn default() -> Self {
+        let events = UiEvents::default();
+        let logs = LogBuffer::new(events.sender());
+        Self {
+            files: None,
+            midi: None,
+            input: None,
+            events,
+            logs,
+            caps: PlatformCaps::default(),
+            config_path: None,
+            settings: Arc::new(Mutex::new(DaemonSettings::default())),
+            autostart_exe: None,
+        }
+    }
+}
+
+/// The last router and UI events, numbered for polling and broadcast for subscribers.
+#[derive(Clone)]
+pub struct UiEvents {
+    log: Arc<Mutex<EventLog>>,
+    tx: broadcast::Sender<UiEvent>,
+}
 
 type EventLog = (u64, std::collections::VecDeque<(u64, UiEvent)>);
 
-impl UiEvents {
-    pub fn push(&self, e: UiEvent) {
-        let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        g.0 += 1;
-        let n = g.0;
-        g.1.push_back((n, e));
-        if g.1.len() > 64 {
-            g.1.pop_front();
+impl Default for UiEvents {
+    fn default() -> Self {
+        let (tx, _) = broadcast::channel(256);
+        Self {
+            log: Arc::new(Mutex::new(EventLog::default())),
+            tx,
         }
+    }
+}
+
+impl UiEvents {
+    pub fn sender(&self) -> broadcast::Sender<UiEvent> {
+        self.tx.clone()
+    }
+
+    pub fn push(&self, e: UiEvent) {
+        {
+            let mut g = self.log.lock().unwrap_or_else(|p| p.into_inner());
+            g.0 += 1;
+            let n = g.0;
+            g.1.push_back((n, e.clone()));
+            if g.1.len() > 64 {
+                g.1.pop_front();
+            }
+        }
+        let _ = self.tx.send(e);
     }
 
     pub fn since(&self, since: u64) -> (u64, Vec<UiEvent>) {
-        let g = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let g = self.log.lock().unwrap_or_else(|p| p.into_inner());
         (
             g.0,
             g.1.iter()
@@ -74,8 +128,9 @@ pub fn ipc_handler(node: NodeHandle, shutdown: Arc<Notify>, services: Services) 
     })
 }
 
-fn transfer_entry(s: TransferStatus) -> TransferEntry {
+pub fn transfer_entry(s: TransferStatus) -> TransferEntry {
     let state = match s.state {
+        TransferState::Pending => "pending".to_owned(),
         TransferState::Running => "running".to_owned(),
         TransferState::Done => "done".to_owned(),
         TransferState::Cancelled => "cancelled".to_owned(),
@@ -111,18 +166,23 @@ async fn files_request(node: &NodeHandle, files: &FilesHandle, req: Request) -> 
         Request::Transfers => {
             Response::Transfers(files.transfers().into_iter().map(transfer_entry).collect())
         }
-        Request::CancelTransfer { id } => {
+        Request::CancelTransfer { ref id }
+        | Request::AcceptTransfer { ref id }
+        | Request::DeclineTransfer { ref id } => {
             let found = files
                 .transfers()
                 .into_iter()
                 .find(|t| t.id.to_string().starts_with(&id.to_lowercase()));
-            match found {
-                Some(t) => {
-                    files.cancel(t.id);
-                    Response::Ok
-                }
-                None => Response::Error(format!("no transfer {id}")),
+            let Some(t) = found else {
+                return Response::Error(format!("no transfer {id}"));
+            };
+            match req {
+                Request::CancelTransfer { .. } => files.cancel(t.id),
+                Request::AcceptTransfer { .. } => files.accept(t.id),
+                Request::DeclineTransfer { .. } => files.decline(t.id),
+                _ => {}
             }
+            Response::Ok
         }
         _ => Response::Error("unexpected request".into()),
     }
@@ -135,12 +195,14 @@ async fn handle_request(
     req: Request,
 ) -> Response {
     match req {
-        r @ (Request::Send { .. } | Request::Transfers | Request::CancelTransfer { .. }) => {
-            match &services.files {
-                Some(f) => files_request(node, f, r).await,
-                None => Response::Error("file transfers are disabled on this device".into()),
-            }
-        }
+        r @ (Request::Send { .. }
+        | Request::Transfers
+        | Request::CancelTransfer { .. }
+        | Request::AcceptTransfer { .. }
+        | Request::DeclineTransfer { .. }) => match &services.files {
+            Some(f) => files_request(node, f, r).await,
+            None => Response::Error("file transfers are disabled on this device".into()),
+        },
         Request::Status => Response::Status(node.status()),
         Request::Devices => {
             let status = node.status();
@@ -233,9 +295,60 @@ async fn handle_request(
                 })
                 .unwrap_or_default(),
         ),
+        Request::MidiPorts => Response::MidiPorts(
+            services
+                .midi
+                .as_ref()
+                .map(|m| {
+                    m.list_ports()
+                        .into_iter()
+                        .map(|(name, is_input, shared)| MidiPortInfo {
+                            name,
+                            is_input,
+                            shared,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
         Request::Events { since } => {
             let (next, events) = services.events.since(since);
             Response::Events { next, events }
+        }
+        Request::Subscribe => Response::Subscribed,
+        Request::Logs { since } => {
+            let (next, entries) = services.logs.since(since);
+            Response::Logs { next, entries }
+        }
+        Request::GetSettings => Response::Settings(
+            services
+                .settings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+        ),
+        Request::UpdateSettings(next) => apply_settings(node, services, next),
+        Request::Capabilities => Response::Capabilities(services.caps.clone()),
+        Request::SwitchToDevice { device } => {
+            let Some(input) = &services.input else {
+                return Response::Error("input sharing is disabled on this device".into());
+            };
+            let target = match device {
+                None => None,
+                Some(d) => match resolve(node, &d) {
+                    Some(id) => Some(id),
+                    None => return Response::Error(format!("no paired device matches {d}")),
+                },
+            };
+            input.switch_to(target);
+            Response::Ok
+        }
+        Request::InjectFallback(ev) => {
+            let Some(input) = &services.input else {
+                return Response::Error("input sharing is disabled on this device".into());
+            };
+            input.inject_fallback(to_capture_event(ev));
+            Response::Ok
         }
         Request::Pause => state(node, StateCommand::Pause),
         Request::Resume => state(node, StateCommand::Resume),
@@ -273,6 +386,102 @@ async fn handle_request(
             Response::Ok
         }
     }
+}
+
+fn to_capture_event(ev: FallbackInput) -> CaptureEvent {
+    match ev {
+        FallbackInput::Motion { dx, dy } => CaptureEvent::Motion { x: 0, y: 0, dx, dy },
+        FallbackInput::Key {
+            usage,
+            down,
+            repeat,
+        } => CaptureEvent::Key {
+            usage: HidUsage(usage),
+            down,
+            repeat,
+        },
+        FallbackInput::Button { button, down } => CaptureEvent::Button {
+            button: match button {
+                0 => MouseButton::Left,
+                1 => MouseButton::Middle,
+                2 => MouseButton::Right,
+                3 => MouseButton::Back,
+                _ => MouseButton::Forward,
+            },
+            down,
+        },
+        FallbackInput::Wheel { dx, dy } => CaptureEvent::Wheel { dx, dy },
+    }
+}
+
+fn apply_settings(node: &NodeHandle, services: &Services, mut next: DaemonSettings) -> Response {
+    let hotkeys = match config::parse_hotkeys(&next.hotkeys) {
+        Ok(h) => h,
+        Err(e) => return Response::Error(format!("invalid hotkeys: {e}")),
+    };
+    next.midi_buffer_ms = next.midi_buffer_ms.min(20);
+
+    let prev_autostart = services
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .autostart;
+    if next.autostart != prev_autostart {
+        let exe = services
+            .autostart_exe
+            .clone()
+            .or_else(|| std::env::current_exe().ok());
+        match exe {
+            Some(p) => {
+                if let Err(e) = autostart::set_enabled(AUTOSTART_ID, &p, next.autostart) {
+                    return Response::Error(format!("autostart: {e}"));
+                }
+            }
+            None => return Response::Error("cannot determine daemon executable path".into()),
+        }
+    }
+
+    if let Some(path) = &services.config_path {
+        let cfg = config::DaemonConfig::from_settings(&next);
+        if let Err(e) = config::save(path, &cfg) {
+            return Response::Error(format!("cannot save config: {e}"));
+        }
+    }
+
+    node.set_hide_name(next.hide_name);
+    if let Some(files) = &services.files {
+        files.set_confirm_incoming(next.confirm_incoming_files);
+        if !next.download_dir.trim().is_empty() {
+            files.set_download_dir(PathBuf::from(&next.download_dir));
+        }
+    }
+    if let Some(input) = &services.input {
+        input.set_swap_ctrl_cmd(next.swap_ctrl_cmd);
+        input.set_hotkeys(hotkeys);
+    }
+    if let Some(midi) = &services.midi {
+        let allowed = if next.midi_allowed_ports.is_empty() {
+            None
+        } else {
+            Some(
+                next.midi_allowed_ports
+                    .iter()
+                    .cloned()
+                    .collect::<HashSet<_>>(),
+            )
+        };
+        midi.update_config(
+            JitterConfig {
+                buffer_us: u64::from(next.midi_buffer_ms) * 1_000,
+                adaptive: next.midi_adaptive,
+                ..JitterConfig::default()
+            },
+            allowed,
+        );
+    }
+
+    *services.settings.lock().unwrap_or_else(|p| p.into_inner()) = next;
+    Response::Ok
 }
 
 fn state(node: &NodeHandle, cmd: StateCommand) -> Response {

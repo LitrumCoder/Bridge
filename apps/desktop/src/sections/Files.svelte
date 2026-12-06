@@ -10,8 +10,14 @@
 
   const connected = $derived(daemon.devices.filter((d) => d.connected));
 
-  async function send() {
-    const picked = await open({ multiple: true, directory: false });
+  $effect(() => {
+    if (!to && connected[0]) {
+      to = base32(connected[0].id);
+    }
+  });
+
+  async function send(directory: boolean) {
+    const picked = await open({ multiple: !directory, directory });
     const paths = picked == null ? [] : Array.isArray(picked) ? picked : [picked];
     if (paths.length > 0 && to) {
       await daemon.run({ Send: { device: to, paths } });
@@ -27,6 +33,10 @@
     }
     return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
   }
+
+  function percent(done: number, total: number) {
+    return total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 100;
+  }
 </script>
 
 <h1>{t.files.title}</h1>
@@ -38,7 +48,8 @@
       {/each}
     </select>
   </label>
-  <button class="primary" disabled={!to} onclick={send}>{t.files.send}</button>
+  <button class="primary" disabled={!to} onclick={() => send(false)}>{t.files.send}</button>
+  <button disabled={!to} onclick={() => send(true)}>{t.files.sendFolder}</button>
 </div>
 
 {#each daemon.transfers as tr (tr.id)}
@@ -47,8 +58,11 @@
       <strong>{tr.names.join(', ')}</strong>
       <span class="muted">{tr.outgoing ? t.files.outgoing : t.files.incoming} · {daemon.nameOf(tr.device)} · {tr.items} · {size(tr.bytes)}</span>
       <span style="flex:1"></span>
-      <span>{tr.state}</span>
-      {#if tr.state === 'running'}
+      <span>{tr.state} ({percent(tr.done_bytes, tr.bytes)}%)</span>
+      {#if tr.state === 'pending'}
+        <button class="primary" onclick={() => daemon.run({ AcceptTransfer: { id: tr.id } })}>{t.files.accept}</button>
+        <button onclick={() => daemon.run({ DeclineTransfer: { id: tr.id } })}>{t.files.decline}</button>
+      {:else if tr.state === 'running'}
         <button onclick={() => daemon.run({ CancelTransfer: { id: tr.id } })}>{t.files.cancel}</button>
       {/if}
     </div>

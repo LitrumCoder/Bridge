@@ -306,6 +306,7 @@ version = "0.1.0"
 dependencies = [
  "bridge-protocol",
  "interprocess",
+ "libc",
  "postcard",
  "serde",
  "thiserror 2.0.21",

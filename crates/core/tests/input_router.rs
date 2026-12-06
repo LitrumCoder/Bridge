@@ -696,3 +696,38 @@ proptest! {
         run_model(ops)?;
     }
 }
+
+#[test]
+fn switch_to_and_set_hotkeys_control_target() {
+    let mut r = router();
+    let t = Micros(1);
+    r.switch_to(Some(B));
+    let acts = drain(&mut r, t);
+    assert_eq!(r.current_peer(), Some(B));
+    assert!(acts.iter().any(|a| matches!(a, RouterAction::Grab(true))));
+
+    r.switch_to(Some(C));
+    let acts = drain(&mut r, t);
+    assert_eq!(r.current_peer(), Some(C));
+    assert!(!sent_to(&acts, B).is_empty());
+    assert!(!sent_to(&acts, C).is_empty());
+
+    r.switch_to(None);
+    let _ = drain(&mut r, t);
+    assert_eq!(r.current_peer(), None);
+
+    // Custom hotkey bindings take effect immediately.
+    r.set_hotkeys(Hotkeys {
+        bindings: vec![(
+            Chord {
+                mods: Mods::CTRL_ALT,
+                key: HidUsage::Q,
+            },
+            HotkeyAction::ToggleLock,
+        )],
+    });
+    r.on_event(t, key(HidUsage::LEFT_CTRL, true));
+    r.on_event(t, key(HidUsage::LEFT_ALT, true));
+    assert_eq!(r.on_event(t, key(HidUsage::Q, true)), Decision::Swallow);
+    assert!(r.is_locked());
+}

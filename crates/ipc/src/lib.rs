@@ -80,7 +80,107 @@ pub enum Request {
     Events {
         since: u64,
     },
-    // TODO(M9): Subscribe for the desktop UI event stream.
+    /// Subscribe to live `UiEvent` stream over the same connection.
+    Subscribe,
+    /// Recent daemon logs after `since`.
+    Logs {
+        since: u64,
+    },
+    GetSettings,
+    UpdateSettings(DaemonSettings),
+    Capabilities,
+    MidiPorts,
+    AcceptTransfer {
+        id: String,
+    },
+    DeclineTransfer {
+        id: String,
+    },
+    /// Switch cursor to a device (or back to local when `None`), e.g. Wayland fallback.
+    SwitchToDevice {
+        device: Option<String>,
+    },
+    InjectFallback(FallbackInput),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub level: String,
+    pub target: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeySettings {
+    pub lock: String,
+    pub emergency: String,
+    pub goto_prefix: String,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self {
+        Self {
+            lock: "Ctrl+Alt+L".into(),
+            emergency: "Ctrl+Alt+Shift+Esc".into(),
+            goto_prefix: "Ctrl+Alt+F1..F9".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonSettings {
+    pub autostart: bool,
+    pub hide_name: bool,
+    pub download_dir: String,
+    pub confirm_incoming_files: bool,
+    pub swap_ctrl_cmd: bool,
+    pub midi_buffer_ms: u32,
+    pub midi_adaptive: bool,
+    pub midi_allowed_ports: Vec<String>,
+    pub hotkeys: HotkeySettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MidiPortInfo {
+    pub name: String,
+    pub is_input: bool,
+    pub shared: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformCaps {
+    pub os: String,
+    pub session: String,
+    pub input_capture: bool,
+    pub input_inject: bool,
+    pub clipboard: bool,
+    pub drag: bool,
+    pub midi: bool,
+    pub hotkey_fallback_needed: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FallbackInput {
+    Motion {
+        dx: i32,
+        dy: i32,
+    },
+    Key {
+        usage: u16,
+        down: bool,
+        repeat: bool,
+    },
+    Button {
+        button: u8,
+        down: bool,
+    },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,6 +235,15 @@ pub enum Response {
         next: u64,
         events: Vec<UiEvent>,
     },
+    Subscribed,
+    Event(UiEvent),
+    Logs {
+        next: u64,
+        entries: Vec<LogEntry>,
+    },
+    Settings(DaemonSettings),
+    Capabilities(PlatformCaps),
+    MidiPorts(Vec<MidiPortInfo>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,13 +260,27 @@ pub struct MidiStreamEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UiEvent {
     /// The cursor went to this device.
-    Entered { device: DeviceId },
+    Entered {
+        device: DeviceId,
+    },
     /// It came back here.
     Returned,
     /// The cursor is locked to its screen (or free again).
     Locked(bool),
     /// The user shook the mouse on `device`.
-    Shake { device: DeviceId },
+    Shake {
+        device: DeviceId,
+    },
+    IncomingTransfer {
+        id: String,
+        device: DeviceId,
+        items: u32,
+        bytes: u64,
+        names: Vec<String>,
+    },
+    TransferUpdated(TransferEntry),
+    Log(LogEntry),
+    StateChanged(bridge_protocol::control::DeviceState),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

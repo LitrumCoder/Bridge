@@ -253,6 +253,11 @@ impl JitterBuffer {
     pub fn stats(&self) -> JitterStats {
         self.stats
     }
+
+    pub fn set_config(&mut self, config: JitterConfig) {
+        self.config = config;
+        self.stats.buffer_us = self.buffer();
+    }
 }
 
 #[cfg(test)]
