@@ -18,10 +18,11 @@ pub enum InjectAction {
     SetLocks(LockState),
 }
 
-/// Ctrl ↔ Cmd swap when a non-Mac controls a Mac (configurable per pair).
+/// Ctrl ↔ Cmd swap when a non-Mac controls a Mac, plus relative-only sources (Android).
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Remap {
     pub swap_ctrl_gui: bool,
+    pub relative_source: bool,
 }
 
 impl Remap {
@@ -60,6 +61,7 @@ impl Injected {
         remap: Remap,
     ) -> Vec<InjectAction> {
         let src = self.sources.entry(from).or_default();
+        let active = src.active || remap.relative_source;
         match msg {
             InputMessage::Enter(e) => {
                 src.active = true;
@@ -85,7 +87,7 @@ impl Injected {
             InputMessage::Key(k) => {
                 let usage = remap.apply(k.usage);
                 if k.down {
-                    if !src.active {
+                    if !active {
                         return Vec::new();
                     }
                     src.keys.insert(usage);
@@ -100,7 +102,7 @@ impl Injected {
             }
             InputMessage::Button(b) => {
                 if b.down {
-                    if !src.active {
+                    if !active {
                         return Vec::new();
                     }
                     src.buttons.insert(b.button);
@@ -117,13 +119,13 @@ impl Injected {
                     Vec::new()
                 }
             }
-            InputMessage::Wheel(w) if src.active => {
+            InputMessage::Wheel(w) if active => {
                 vec![InjectAction::Wheel { dx: w.dx, dy: w.dy }]
             }
-            InputMessage::SetLayout(l) if src.active => {
+            InputMessage::SetLayout(l) if active => {
                 vec![InjectAction::SetLayout(l.layout.clone())]
             }
-            InputMessage::Text(t) if src.active => vec![InjectAction::Text(t.text.to_string())],
+            InputMessage::Text(t) if active => vec![InjectAction::Text(t.text.to_string())],
             InputMessage::Wheel(_) | InputMessage::SetLayout(_) | InputMessage::Text(_) => {
                 Vec::new()
             }
@@ -250,6 +252,7 @@ mod tests {
         let mut inj = Injected::default();
         let swap = Remap {
             swap_ctrl_gui: true,
+            ..Remap::default()
         };
         inj.on_message(a, &enter(), swap);
         assert_eq!(
@@ -299,5 +302,58 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn relative_source_accepts_input_without_enter_and_releases_on_gone() {
+        use bridge_protocol::BoundedString;
+        use bridge_protocol::input::{Text, Wheel};
+
+        let phone = DeviceId([9; 32]);
+        let mut inj = Injected::default();
+        let remap = Remap {
+            swap_ctrl_gui: false,
+            relative_source: true,
+        };
+        assert_eq!(
+            inj.on_message(phone, &key(HidUsage::A, true), remap),
+            vec![InjectAction::Key {
+                usage: HidUsage::A,
+                down: true
+            }]
+        );
+        assert_eq!(
+            inj.on_message(
+                phone,
+                &Button {
+                    button: MouseButton::Left,
+                    down: true,
+                }
+                .into(),
+                remap,
+            ),
+            vec![InjectAction::Button {
+                button: MouseButton::Left,
+                down: true
+            }]
+        );
+        assert_eq!(
+            inj.on_message(phone, &Wheel { dx: 0, dy: 120 }.into(), remap),
+            vec![InjectAction::Wheel { dx: 0, dy: 120 }]
+        );
+        assert_eq!(
+            inj.on_message(
+                phone,
+                &Text {
+                    text: BoundedString::truncating("hi"),
+                }
+                .into(),
+                remap,
+            ),
+            vec![InjectAction::Text("hi".into())]
+        );
+        let released = inj.source_gone(&phone);
+        assert_eq!(released.len(), 2);
+        assert_eq!(inj.pressed_count(), 0);
     }
 }

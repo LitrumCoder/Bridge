@@ -113,6 +113,8 @@ pub struct TransferStatus {
     pub resumed_bytes: u64,
     /// Top-level names, for display.
     pub names: Vec<String>,
+    /// Final saved paths on the receiver (populated when `state` transitions to `Done`).
+    pub saved_paths: Vec<PathBuf>,
 }
 
 type StatusMap = Arc<Mutex<HashMap<TransferId, (TransferStatus, Arc<AtomicU64>)>>>;
@@ -263,6 +265,7 @@ struct In {
     inflight: HashSet<u32>,
     next: u32,
     progress: Arc<AtomicU64>,
+    saved_paths: Vec<PathBuf>,
 }
 
 const MAX_RETRIES: u8 = 5;
@@ -484,6 +487,7 @@ impl FilesFeature {
             state: TransferState::Running,
             resumed_bytes: 0,
             names: top_names(&walked.items),
+            saved_paths: Vec::new(),
         };
         self.status
             .lock()
@@ -626,6 +630,7 @@ impl FilesFeature {
                         state: TransferState::Running,
                         resumed_bytes: 0,
                         names: Vec::new(),
+                        saved_paths: Vec::new(),
                     },
                     progress.clone(),
                 ),
@@ -644,6 +649,7 @@ impl FilesFeature {
                 inflight: HashSet::new(),
                 next: 0,
                 progress,
+                saved_paths: Vec::new(),
             },
         );
     }
@@ -884,6 +890,15 @@ impl FilesFeature {
         };
         if t.state.iter().all(|s| s.done) {
             let peer = t.peer;
+            let saved = t.saved_paths.clone();
+            if let Some((s, _)) = self
+                .status
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get_mut(&transfer)
+            {
+                s.saved_paths = saved;
+            }
             self.incoming.remove(&transfer);
             self.set_state(transfer, TransferState::Done);
             Self::send(cx, peer, Finished { transfer, ok: true }.into());
@@ -909,6 +924,7 @@ impl FilesFeature {
             match finish(&dest, remote.mtime_ms, policy) {
                 Ok(placed) => {
                     debug!(%transfer, item, path = %placed.display(), "file received");
+                    t.saved_paths.push(placed);
                     st.done = true;
                 }
                 Err(e) => {

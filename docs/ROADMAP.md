@@ -57,7 +57,8 @@
 | 6b | готово, коммит `df00f89`: роутер передаёт зажатую кнопку при перетаскивании файлов, `DragOffer`/`DragResult`, staging с ожиданием завершения, mock + интеграционный drag (сброс, отмена, «передумал»); Windows OLE (полосы у краёв как drop target, `DoDragDrop` с `CF_HDROP`), X11 XDND обеих ролей с нативным тестом. Spike `DoDragDrop` под `SendInput` и «в окно DAW» — ручные проверки D1–D6; виртуальные файлы Windows — TODO |
 | 7 | готово, коммит `02cd07f`: протокол MIDI с проверкой сообщений, парсер/трекер нот/jitter-буфер в ядре (proptest), фича с потоком проигрывания и отпусканием нот при разрыве, Windows (WinMM + loopMIDI; spike WMS: нужен SDK — TODO), Linux (ALSA через `dlopen`, на живой системе не проверено); netsim: порядок и полнота при потерях 5 %; задержка p50 3,18 мс / p99 4,0 мс с буфером 3 мс, бенчмарк `midi/note_instrument_to_daw_loopback` |
 | 8 | готово, коммит `e5de7e2`: `DeviceStateMachine` (Pause/Resume/Leave/Rejoin, сеть с дебаунсом 3 с, профили с `auto_join`), `NetworkMonitor` (Windows IP Helper, Linux `/proc`), `profiles.toml`, выход с `LEAVING` без передозвона, возврат с дозвоном, фичи на паузе, `bridge pause/resume/leave/rejoin/profiles/profile`; интеграционные тесты на 3 узлах |
-| 9 | готово: Tauri 2 + Svelte 5 (трей, автозапуск `bridged` и UI, подписка `Subscribe`, 7 разделов включая «Журнал», SVG-редактор раскладки с правкой размеров в мм, подтверждение входящих файлов, выбор MIDI-портов и jitter-буфера, оверлеи перехода и локатора, запасной режим Wayland, проверка UID на Unix IPC, Vitest + Playwright + `tauri-driver` в CI) |
+| 9 | готово, коммит `08d8b42`: Tauri 2 + Svelte 5 (трей, автозапуск `bridged` и UI, подписка `Subscribe`, 7 разделов включая «Журнал», SVG-редактор раскладки с правкой размеров в мм, подтверждение входящих файлов, выбор MIDI-портов и jitter-буфера, оверлеи перехода и локатора, запасной режим Wayland, проверка UID на Unix IPC, Vitest + Playwright + `tauri-driver` в CI) |
+| 10 | готово (см. git log): `crates/ffi` на UniFFI 0.32.2 (`BridgeNode`, `AndroidClipboard`, `TouchpadFeature`), ввод текста на X11 через временные keysym (`X11Injector::text`), `Remap::relative_source` для устройств без `Enter`, `apps/android` (Kotlin + Jetpack Compose, Foreground Service `connectedDevice`, `MulticastLock`, `NetworkCallback`, CameraX + ZXing QR, `ACTION_SEND`/`ACTION_SEND_MULTIPLE`, SAF-экспорт, `ClipboardTileService`, тачпад и клавиатура), JUnit + Compose + JNI-интеграционные тесты и Android CI (cargo-ndk + эмулятор) |
 
 ## Перенесено в конец этапа: macOS
 
@@ -76,7 +77,7 @@
 - Персистентные передачи файлов (докачка после перезапуска `bridged`); диалог подтверждения входящих — веха 9.
 - Оверлеи (подсветка края перехода, локатор «встряхни мышь») — веха 9 (UI-процесс; события уже
   публикует `InputFeature::last_event`).
-- Windows: физический размер мониторов из EDID; X11: XKB-группы (синхронизация раскладки) и ввод текста.
+- Windows: физический размер мониторов из EDID; X11: XKB-группы (синхронизация раскладки).
 - Windows: опциональная служба SYSTEM для окон с повышенными правами (UIPI).
 - Закрытие соединения после `Reject`/`Unpaired` ждёт досылки управляющего потока с паузой 50 мс
   (подтверждения доставки в трейте `SendStream` нет); при RTT > 50 мс сообщение может потеряться,

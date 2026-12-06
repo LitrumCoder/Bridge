@@ -1,0 +1,3 @@
+[crates.bridge_ffi.bindings.kotlin]
+package_name = "io.bridge.ffi"
+cdylib_name = "bridge_ffi"

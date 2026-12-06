@@ -279,3 +279,107 @@ fn xdnd_drag_session_reaches_the_edge_strips() {
     );
     edges.stop();
 }
+
+#[test]
+fn xtest_text_types_ascii_and_unicode() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{
+        ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, WindowClass,
+    };
+
+    if !enabled() {
+        eprintln!("skipped: set BRIDGE_X11_TESTS=1 and DISPLAY");
+        return;
+    }
+    let (conn, screen_num) = x11rb::connect(None).unwrap();
+    let screen = &conn.setup().roots[screen_num];
+    let win = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        win,
+        screen.root,
+        0,
+        0,
+        200,
+        200,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new()
+            .event_mask(EventMask::KEY_PRESS | EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY),
+    )
+    .unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    let map_start = Instant::now();
+    while map_start.elapsed() < Duration::from_secs(2) {
+        if let Some(ev) = conn.poll_for_event().unwrap()
+            && matches!(ev, Event::MapNotify(_) | Event::Expose(_))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    conn.set_input_focus(InputFocus::PARENT, win, x11rb::CURRENT_TIME)
+        .unwrap();
+    let _ = conn.get_input_focus().unwrap().reply();
+    std::thread::sleep(Duration::from_millis(300));
+
+    let min_kc = conn.setup().min_keycode;
+    let kc_count = conn
+        .setup()
+        .max_keycode
+        .saturating_sub(min_kc)
+        .saturating_add(1);
+    let before = conn
+        .get_keyboard_mapping(min_kc, kc_count)
+        .unwrap()
+        .reply()
+        .unwrap();
+
+    let screens = Arc::new(X11Screens::new().unwrap());
+    let injector = X11Injector::new(screens).unwrap();
+    injector.text("Hi п!\n").unwrap();
+
+    let mut keycodes = Vec::new();
+    let start = Instant::now();
+    while keycodes.len() < 6 && start.elapsed() < Duration::from_secs(5) {
+        if let Some(ev) = conn.poll_for_event().unwrap() {
+            if let Event::KeyPress(kp) = ev {
+                keycodes.push(kp.detail);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(keycodes.len(), 6, "expected 6 KeyPress events");
+
+    let during = conn
+        .get_keyboard_mapping(min_kc, kc_count)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let syms_per = usize::from(during.keysyms_per_keycode);
+    let keysyms_for = |kc: u8| {
+        let idx = usize::from(kc - min_kc) * syms_per;
+        during.keysyms[idx..idx + syms_per].to_vec()
+    };
+    assert!(keysyms_for(keycodes[0]).contains(&(u32::from('H'))));
+    assert!(keysyms_for(keycodes[1]).contains(&(u32::from('i'))));
+    assert!(keysyms_for(keycodes[2]).contains(&(u32::from(' '))));
+    assert!(keysyms_for(keycodes[3]).contains(&(0x0100_043F)));
+    assert!(keysyms_for(keycodes[4]).contains(&(u32::from('!'))));
+    assert!(keysyms_for(keycodes[5]).contains(&0xFF0D));
+
+    drop(injector);
+    let after = conn
+        .get_keyboard_mapping(min_kc, kc_count)
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(
+        after.keysyms, before.keysyms,
+        "dropping X11Injector restores temporary scratch keycodes"
+    );
+}

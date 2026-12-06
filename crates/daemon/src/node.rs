@@ -101,6 +101,7 @@ impl LocalSender {
 
 pub struct NodeBuilder {
     name: String,
+    platform: Platform,
     registry: FeatureRegistry,
     trust: Arc<TrustStore>,
     protocol: ProtocolVersion,
@@ -120,6 +121,7 @@ impl NodeBuilder {
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         Self {
             name: name.into(),
+            platform: Platform::current(),
             registry: FeatureRegistry::new(),
             trust,
             protocol: PROTOCOL_VERSION,
@@ -182,6 +184,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Overrides the advertised platform (e.g. Android FFI host simulation in tests).
+    pub fn platform(mut self, platform: Platform) -> Self {
+        self.platform = platform;
+        self
+    }
+
     /// Announce only the fingerprint, not the device name (privacy setting).
     pub fn hide_name(mut self, hide: bool) -> Self {
         self.hide_name = hide;
@@ -211,7 +219,7 @@ impl NodeBuilder {
             CoreConfig {
                 device_id,
                 name: self.name.clone(),
-                platform: Platform::current(),
+                platform: self.platform,
                 app_version: env!("CARGO_PKG_VERSION").to_owned(),
                 protocol: self.protocol,
                 default_grants: ALL_PERMISSIONS.to_vec(),

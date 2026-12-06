@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bridge</string>
+    <string name="tile_clipboard">Буфер Bridge</string>
+    <string name="notif_channel_service">Служба Bridge</string>
+    <string name="notif_channel_transfers">Входящие файлы</string>
+    <string name="notif_service_title">Bridge активен</string>
+    <string name="notif_service_body">Порт %1$s (подключено: %2$d)</string>
+    <string name="notif_incoming_title">Входящие файлы от %1$s</string>
+    <string name="notif_incoming_body">Объектов: %1$d, размер: %2$s</string>
+    <string name="action_accept">Принять</string>
+    <string name="action_decline">Отклонить</string>
+    <string name="clipboard_synced_toast">Буфер отправлен на устройства</string>
+    <string name="clipboard_empty_toast">Буфер пуст</string>
+</resources>

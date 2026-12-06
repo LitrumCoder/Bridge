@@ -193,6 +193,7 @@ impl InputFeature {
             swap_ctrl_gui: self.shared.swap_ctrl_cmd.load(Ordering::Relaxed)
                 && self.my_platform == mac
                 && peer.is_some_and(|p| p != mac),
+            relative_source: peer == Some(bridge_protocol::Platform::ANDROID),
         }
     }
 
@@ -326,6 +327,9 @@ impl Feature for InputFeature {
         payload: &[u8],
     ) -> Result<(), FeatureError> {
         let motion: Motion = decode_payload(payload)?;
+        if self.local_state != DeviceState::Connected {
+            return Ok(());
+        }
         let seq = motion.seq();
         match self.injected.on_motion(peer, motion) {
             Some(a) => {

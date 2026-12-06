@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bridge</string>
+    <string name="tile_clipboard">Sync clipboard</string>
+    <string name="notif_channel_service">Bridge connection</string>
+    <string name="notif_channel_transfers">Incoming file transfers</string>
+    <string name="notif_service_title">Bridge is active</string>
+    <string name="notif_service_body">Listening on %1$s (%2$d connected)</string>
+    <string name="notif_incoming_title">Incoming files from %1$s</string>
+    <string name="notif_incoming_body">%1$d item(s), %2$s</string>
+    <string name="action_accept">Accept</string>
+    <string name="action_decline">Decline</string>
+    <string name="clipboard_synced_toast">Clipboard pushed to paired devices</string>
+    <string name="clipboard_empty_toast">Clipboard is empty</string>
+</resources>

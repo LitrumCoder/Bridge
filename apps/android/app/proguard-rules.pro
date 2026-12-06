@@ -1,0 +1,5 @@
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class com.sun.jna.** { *; }
+-keep class io.bridge.ffi.** { *; }
+-keepclassmembers class io.bridge.ffi.** { *; }
+-dontwarn java.awt.*
