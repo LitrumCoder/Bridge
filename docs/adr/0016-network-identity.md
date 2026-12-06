@@ -1,6 +1,6 @@
 # ADR-0016. Отпечаток сети для профилей
 
-Статус: Принято (веха 8)
+Статус: Принято (реализовано: Windows IP Helper, Linux /proc, macOS sysctl/getifaddrs)
 
 ## Контекст
 

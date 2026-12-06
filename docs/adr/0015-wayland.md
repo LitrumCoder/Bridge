@@ -1,6 +1,6 @@
 # ADR-0015. Linux Wayland
 
-Статус: Принято (веха 4c; на настоящем композиторе не проверено)
+Статус: Принято (реализовано: InputCapture/RemoteDesktop/EIS, Deactivated, буфер ext-data-control/zwlr-data-control, запасной режим в UI; на живом композиторе — ручная проверка)
 
 ## Контекст
 

@@ -53,5 +53,5 @@ In accordance with `docs/adr/0013-licensing-and-dependencies.md`, the following 
 3. **Android Application (`apps/android/`):**
    - Uses Jetpack Compose, AndroidX Core/Activity/Lifecycle/Navigation, Kotlin Coroutines, and JNA (`Apache-2.0`).
 
-4. **Windows Installer Toolchain (`packaging/windows/`):**
-   - NSIS script (`installer.nsi`) installs only Bridge artifacts (`bridged.exe`, desktop binary) under the Apache-2.0 license.
+4. **Windows Installer Toolchain (`apps/desktop/src-tauri/windows/hooks.nsh`):**
+   - Tauri NSIS installer hooks configure Windows Defender Firewall rules for Private networks without third-party runtime dependencies under the Apache-2.0 license.

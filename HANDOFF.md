@@ -39,14 +39,17 @@
 | 9 | `08d8b42` | Desktop UI (Tauri 2 + Svelte 5), трей, автозапуск, `Subscribe`, журнал, настройки, подтверждение файлов, MIDI-настройки, оверлеи, Wayland fallback, Vitest/Playwright/`tauri-driver` CI |
 | 10 | `5e4ff1d` | Android: `crates/ffi` (UniFFI 0.32.2), X11 `X11Injector::text`, `apps/android` (Compose, ForegroundService `connectedDevice`, QR, Share/SAF, буфер/Tile, тачпад+клавиатура), JUnit/Compose/FFI + Android CI |
 | macOS-final | `454b97e` | `NSPasteboard` (lazy provider + concealed filter), `MacDragSource`/`MacDropTarget` (`NSDraggingDestination` + `NSFilePromiseProvider`), CoreMIDI (`midir` virtual ports), `sysctl`/`getifaddrs` `NetworkMonitor`, Carbon TIS раскладка, IOKit Caps Lock, цикл `NSApplication`, `macos_native.rs`, CI `macos-latest` |
-| Stage-4 TODOs | (готово к коммиту) | Wayland `Deactivated`, X11 XKB раскладка, Windows EDID, виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS` `IStream`) + `ClipFormat::FILES` в буфере, Wayland буфер (`ext-data-control-v1`/`zwlr-data-control-v1`), персистентные передачи через перезапуск `bridged`, `mac_addrs`/`expires_at` в `trust.toml`, 4 доп. fuzz-цели, бенчмарк `file_transfer`, `apps/desktop/scripts/check-licenses.mjs`, `THIRD_PARTY_NOTICES.md` |
+| Stage-4 TODOs | `7898ce6` | Wayland `Deactivated`, X11 XKB раскладка, Windows EDID, виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS` `IStream`) + `ClipFormat::FILES` в буфере, Wayland буфер (`ext-data-control-v1`/`zwlr-data-control-v1`), персистентные передачи через перезапуск `bridged`, `mac_addrs`/`expires_at` в `trust.toml`, 4 доп. fuzz-цели, бенчмарк `file_transfer`, `apps/desktop/scripts/check-licenses.mjs`, `THIRD_PARTY_NOTICES.md` |
+| 11 | (готово к коммиту) | выпуск этапа 1: актуализация `README.md`, `.github/release-notes.md`, `MANUAL_TESTS.md`, `LIMITATIONS.md`, `ROADMAP.md`, статусы всех ADR (`0001`–`0016`), правило брандмауэра в NSIS (`hooks.nsh`), `xtask bench-check` и полные проверки |
 
-Задержка ввода через QUIC на loopback: p50 72 мкс, p99 119 мкс. Покрытие protocol + core — 92,9%.
+Задержка ввода через QUIC на loopback: p50 72 мкс, p99 119 мкс. Передача 4 МиБ по loopback (QUIC + BLAKE3): медиана 29,5 мс (цель `max_ns = 100000000`). Покрытие `bridge-protocol` + `bridge-core` — 93,03%.
 Bulk с LEDBAT (горло 40 Мбит/с, очередь 1 МБ): p99 пинга 15,7 мс при базовых 13,1 мс; стандартный контроллер — 203 мс.
 
-## Следующее: веха 11
+## Следующее: ручная приёмка и этап 2
 
-- 11 — выпуск этапа (актуализация `README.md`, финализация ADR, `MANUAL_TESTS.md`, правило брандмауэра в установщике Windows, финальные проверки и релизный прогон).
+- **Этап 1 (вехи 0–11) завершён.**
+- Перед публикацией тега `v*` (`.github/workflows/release.yml`): при необходимости пройти ручной чек-лист из `docs/MANUAL_TESTS.md` на реальной технике (Windows / macOS / Wayland / Android), затем выполнить `git push` и создать тег.
+- Дальнейшее развитие — по списку точек расширения этапа 2 в `docs/ROADMAP.md`.
 
 ## Окружение и подводные камни
 

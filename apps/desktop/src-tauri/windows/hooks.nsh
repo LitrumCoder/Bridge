@@ -1,0 +1,15 @@
+; Windows Defender Firewall rules for Bridge (Milestone 11).
+; Added on install for Private profiles; removed cleanly on uninstall.
+
+!macro NSIS_HOOK_POSTINSTALL
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Bridge (QUIC UDP 47800)"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Bridge Daemon (Private)"'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Bridge (QUIC UDP 47800)" dir=in action=allow protocol=UDP localport=47800 profile=private enable=yes'
+  IfFileExists "$INSTDIR\bridged.exe" 0 +2
+    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Bridge Daemon (Private)" dir=in action=allow program="$INSTDIR\bridged.exe" profile=private enable=yes'
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Bridge (QUIC UDP 47800)"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Bridge Daemon (Private)"'
+!macroend

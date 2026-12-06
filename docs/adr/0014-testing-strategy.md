@@ -1,6 +1,6 @@
 # ADR-0014. Стратегия тестирования
 
-Статус: Предложено
+Статус: Принято (реализовано: netsim, Xvfb, Windows/macOS native, fuzz, bench-check, Desktop и Android CI)
 
 ## Решение
 
