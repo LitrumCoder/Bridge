@@ -213,16 +213,15 @@ impl InputInjector for MacInjector {
     }
 
     fn set_layout(&self, tag: &LayoutTag) -> Result<(), PlatformError> {
-        // TODO(M4c+): TISSelectInputSource for language sync.
-        Err(PlatformError::Unsupported(format!(
-            "switching to layout {} is not implemented on macOS yet",
-            tag.id
-        )))
+        super::layout::select_layout(tag)
     }
 
     fn set_locks(&self, locks: LockState) -> Result<(), PlatformError> {
-        // Only Caps Lock exists; a synthetic Caps Lock press toggles it on most macOS
-        // versions but not all (LIMITATIONS).
+        // Prefer IOKit IOHIDSetModifierLockState directly; fall back to synthetic Caps Lock
+        // toggle if IOHIDSystem refuses (for instance under restricted entitlements).
+        if super::layout::set_caps_lock(locks.caps).is_ok() {
+            return Ok(());
+        }
         if locks.caps != self.screens.locks().caps {
             self.key(HidUsage::CAPS_LOCK, true)?;
             self.key(HidUsage::CAPS_LOCK, false)?;

@@ -5,7 +5,21 @@
 //! not backing pixels; `scale_permille` carries the backing scale.
 
 mod capture;
+mod clipboard;
+mod dnd;
 mod inject;
+mod layout;
+mod main_thread;
+mod midi;
+mod network;
+
+pub use capture::MacCapture;
+pub use clipboard::MacClipboard;
+pub use dnd::{MacDragSource, MacDropTarget};
+pub use inject::MacInjector;
+pub use main_thread::run_with_app_loop;
+pub use midi::MacMidi;
+pub(crate) use network::current_network;
 
 use std::sync::Arc;
 
@@ -17,9 +31,6 @@ use objc2_core_graphics::{
     CGDisplayScreenSize, CGError, CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID,
     CGGetActiveDisplayList,
 };
-
-pub use capture::MacCapture;
-pub use inject::MacInjector;
 
 use crate::{LocalScreen, Platform, PlatformError, ScreenInfo};
 
@@ -84,8 +95,7 @@ impl ScreenInfo for MacScreens {
     }
 
     fn layout_tag(&self) -> Option<LayoutTag> {
-        // TODO(M4c+): Text Input Sources (TISCopyCurrentKeyboardInputSource) for language sync.
-        None
+        layout::current_layout()
     }
 
     fn locks(&self) -> LockState {

@@ -49,11 +49,14 @@ pub fn native_midi() -> Result<Arc<dyn MidiPorts>, PlatformError> {
     {
         Ok(Arc::new(crate::linux_alsa::AlsaMidi::open()?))
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
-        // TODO(macOS-final): CoreMIDI virtual sources and destinations.
+        Ok(Arc::new(crate::macos::MacMidi::new()))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
         Err(PlatformError::Unsupported(
-            "MIDI forwarding is not available on this OS yet".into(),
+            "MIDI forwarding is not available on this OS".into(),
         ))
     }
 }

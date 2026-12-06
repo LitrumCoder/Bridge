@@ -82,12 +82,14 @@ pub fn native_clipboard() -> Result<Arc<dyn Clipboard>, PlatformError> {
         }
         Ok(Arc::new(linux_x11::X11Clipboard::new()?))
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
-        // TODO(macOS-final): NSPasteboard polling + data provider (owner deferred all
-        // macOS work to the end of stage 1, ROADMAP).
+        Ok(Arc::new(macos::MacClipboard::new()))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
         Err(PlatformError::Unsupported(
-            "clipboard sharing is not available on this OS yet".into(),
+            "clipboard sharing is not available on this OS".into(),
         ))
     }
 }
@@ -249,11 +251,17 @@ pub fn native_drag() -> Result<DragServices, PlatformError> {
             Arc::new(linux_x11::XdndTarget::new()?),
         ))
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
-        // TODO(macOS-final): NSDraggingDestination edges, NSFilePromiseProvider.
+        Ok((
+            Arc::new(macos::MacDragSource::new()),
+            Arc::new(macos::MacDropTarget::new()),
+        ))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
         Err(PlatformError::Unsupported(
-            "dragging across devices is not available on this OS yet".into(),
+            "dragging across devices is not available on this OS".into(),
         ))
     }
 }

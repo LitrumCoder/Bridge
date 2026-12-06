@@ -2,8 +2,8 @@
 //! subnet, read without location permissions. The daemon hashes it into a profile
 //! fingerprint; mesh routers that change the gateway MAC give several fingerprints.
 
-// The /proc parsers are used on Linux only but tested everywhere.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// The /proc and BSD sysctl parsers are compiled and tested on every OS.
+#![allow(dead_code)]
 
 use std::net::Ipv4Addr;
 
@@ -91,6 +91,194 @@ fn parse_mac(s: &str) -> Option<[u8; 6]> {
     (mac != [0; 6]).then_some(mac)
 }
 
+pub(crate) const BSD_RT_MSGHDR_LEN: usize = 92;
+
+const BSD_RTA_DST: i32 = 0x1;
+const BSD_RTA_GATEWAY: i32 = 0x2;
+const BSD_RTA_NETMASK: i32 = 0x4;
+const BSD_RTF_UP: i32 = 0x1;
+const BSD_RTF_GATEWAY: i32 = 0x2;
+const BSD_RTF_IFSCOPE: i32 = 0x0100_0000;
+const BSD_RTF_DEAD: i32 = 0x2000_0000;
+const BSD_AF_INET: u8 = 2;
+const BSD_AF_LINK: u8 = 18;
+
+fn bsd_sa_step(sa: &[u8]) -> usize {
+    let raw = sa.first().copied().unwrap_or(0) as usize;
+    if raw == 0 { 4 } else { (raw + 3) & !3 }
+}
+
+fn bsd_sockaddr_ipv4(sa: &[u8]) -> Option<Ipv4Addr> {
+    if sa.len() < 8 || sa[1] != BSD_AF_INET {
+        return None;
+    }
+    Some(Ipv4Addr::new(sa[4], sa[5], sa[6], sa[7]))
+}
+
+/// Decodes a possibly truncated BSD `RTA_NETMASK` sockaddr into an IPv4 mask.
+fn bsd_sockaddr_netmask(sa: &[u8]) -> Option<Ipv4Addr> {
+    let Some(&raw_len) = sa.first() else {
+        return Some(Ipv4Addr::UNSPECIFIED);
+    };
+    let sa_len = raw_len as usize;
+    if sa_len == 0 {
+        return Some(Ipv4Addr::UNSPECIFIED);
+    }
+    if sa.len() < 4 || (sa[1] != 0 && sa[1] != BSD_AF_INET) {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    let copy_len = sa_len.min(8).min(sa.len()).saturating_sub(4);
+    octets[..copy_len].copy_from_slice(&sa[4..4 + copy_len]);
+    Some(Ipv4Addr::from(octets))
+}
+
+fn bsd_sockaddr_mac(sa: &[u8]) -> Option<[u8; 6]> {
+    if sa.len() < 8 || sa[1] != BSD_AF_LINK {
+        return None;
+    }
+    let nlen = sa[5] as usize;
+    let alen = sa[6] as usize;
+    if alen != 6 {
+        return None;
+    }
+    let start = 8 + nlen;
+    let bytes = sa.get(start..start + 6)?;
+    if bytes == [0; 6] {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(bytes);
+    Some(mac)
+}
+
+fn bsd_iter_routes(buf: &[u8], hdr_len: usize) -> Vec<(u16, i32, i32, &[u8])> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off + hdr_len <= buf.len() {
+        let msg = &buf[off..];
+        let msglen = u16::from_le_bytes([msg[0], msg[1]]) as usize;
+        if msglen < hdr_len || off + msglen > buf.len() {
+            break;
+        }
+        let index = u16::from_le_bytes([msg[4], msg[5]]);
+        let flags = i32::from_le_bytes([msg[8], msg[9], msg[10], msg[11]]);
+        let addrs = i32::from_le_bytes([msg[12], msg[13], msg[14], msg[15]]);
+        out.push((index, flags, addrs, &msg[hdr_len..msglen]));
+        off += msglen;
+    }
+    out
+}
+
+fn bsd_extract_addrs(addrs_mask: i32, mut payload: &[u8]) -> [Option<&[u8]>; 3] {
+    let mut found: [Option<&[u8]>; 3] = [None, None, None];
+    for (bit, slot) in found.iter_mut().enumerate() {
+        if addrs_mask & (1 << bit) == 0 {
+            continue;
+        }
+        if payload.is_empty() {
+            break;
+        }
+        let step = bsd_sa_step(payload);
+        let sa_len = (payload[0] as usize).min(payload.len());
+        *slot = Some(&payload[..sa_len]);
+        payload = payload.get(step..).unwrap_or(&[]);
+    }
+    found
+}
+
+/// Extracts `(rtm_index, gateway)` for the active IPv4 default route in a BSD `NET_RT_DUMP` buffer.
+pub(crate) fn parse_bsd_default_route(buf: &[u8], hdr_len: usize) -> Option<(u16, Ipv4Addr)> {
+    let mut scoped_fallback = None;
+    for (index, flags, addrs, payload) in bsd_iter_routes(buf, hdr_len) {
+        if flags & BSD_RTF_UP == 0 || flags & BSD_RTF_GATEWAY == 0 || flags & BSD_RTF_DEAD != 0 {
+            continue;
+        }
+        if addrs & (BSD_RTA_DST | BSD_RTA_GATEWAY) != (BSD_RTA_DST | BSD_RTA_GATEWAY) {
+            continue;
+        }
+        let [dst_sa, gw_sa, mask_sa] = bsd_extract_addrs(addrs, payload);
+        if dst_sa.and_then(bsd_sockaddr_ipv4) != Some(Ipv4Addr::UNSPECIFIED) {
+            continue;
+        }
+        if let Some(m) = mask_sa
+            && bsd_sockaddr_netmask(m) != Some(Ipv4Addr::UNSPECIFIED)
+        {
+            continue;
+        }
+        let Some(gw) = gw_sa.and_then(bsd_sockaddr_ipv4) else {
+            continue;
+        };
+        if gw.is_unspecified() {
+            continue;
+        }
+        if flags & BSD_RTF_IFSCOPE == 0 {
+            return Some((index, gw));
+        }
+        if scoped_fallback.is_none() {
+            scoped_fallback = Some((index, gw));
+        }
+    }
+    scoped_fallback
+}
+
+/// Extracts the gateway's 6-byte MAC address from a BSD `NET_RT_FLAGS` (`RTF_LLINFO`) ARP dump.
+pub(crate) fn parse_bsd_arp(buf: &[u8], gateway: Ipv4Addr, hdr_len: usize) -> Option<[u8; 6]> {
+    for (_index, flags, addrs, payload) in bsd_iter_routes(buf, hdr_len) {
+        if flags & BSD_RTF_DEAD != 0 {
+            continue;
+        }
+        let [dst_sa, gw_sa, _] = bsd_extract_addrs(addrs, payload);
+        if dst_sa.and_then(bsd_sockaddr_ipv4) == Some(gateway)
+            && let Some(mac) = gw_sa.and_then(bsd_sockaddr_mac)
+        {
+            return Some(mac);
+        }
+    }
+    None
+}
+
+/// Finds the on-link `(subnet, prefix_len)` matching `gateway` on `if_index` in a BSD `NET_RT_DUMP`.
+pub(crate) fn parse_bsd_onlink_subnet(
+    buf: &[u8],
+    if_index: u16,
+    gateway: Ipv4Addr,
+    hdr_len: usize,
+) -> Option<(Ipv4Addr, u8)> {
+    let gw_u32 = u32::from(gateway);
+    let mut best: Option<(Ipv4Addr, u8)> = None;
+    for (index, flags, addrs, payload) in bsd_iter_routes(buf, hdr_len) {
+        if index != if_index
+            || flags & BSD_RTF_UP == 0
+            || flags & BSD_RTF_GATEWAY != 0
+            || flags & BSD_RTF_DEAD != 0
+        {
+            continue;
+        }
+        if addrs & (BSD_RTA_DST | BSD_RTA_NETMASK) != (BSD_RTA_DST | BSD_RTA_NETMASK) {
+            continue;
+        }
+        let [dst_sa, _, mask_sa] = bsd_extract_addrs(addrs, payload);
+        let Some(dst) = dst_sa.and_then(bsd_sockaddr_ipv4) else {
+            continue;
+        };
+        let Some(mask) = mask_sa.and_then(bsd_sockaddr_netmask) else {
+            continue;
+        };
+        let prefix = prefix_of(mask);
+        if prefix == 0 || prefix == 32 {
+            continue;
+        }
+        let mask_u32 = u32::from(mask);
+        if (gw_u32 & mask_u32) == (u32::from(dst) & mask_u32)
+            && best.is_none_or(|(_, p)| prefix > p)
+        {
+            best = Some((Ipv4Addr::from(u32::from(dst) & mask_u32), prefix));
+        }
+    }
+    best
+}
+
 /// The current network, or `None` without a default route.
 pub fn current_network() -> Option<NetworkInfo> {
     #[cfg(target_os = "linux")]
@@ -109,9 +297,12 @@ pub fn current_network() -> Option<NetworkInfo> {
     {
         crate::windows::current_network()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
-        // TODO(macOS-final): sysctl NET_RT_FLAGS for the gateway and its MAC.
+        crate::macos::current_network()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
         None
     }
 }
@@ -171,5 +362,109 @@ wlan0\t00AFA8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0
     fn this_machine_has_a_network_or_none() {
         // Only checks that reading the OS tables never panics.
         let _ = current_network();
+    }
+
+    fn bsd_push_msg(buf: &mut Vec<u8>, index: u16, flags: i32, addrs: i32, sas: &[&[u8]]) {
+        let mut msg = vec![0u8; BSD_RT_MSGHDR_LEN];
+        for sa in sas {
+            msg.extend_from_slice(sa);
+            while !(msg.len() - BSD_RT_MSGHDR_LEN).is_multiple_of(4) {
+                msg.push(0);
+            }
+        }
+        let len = (msg.len() as u16).to_le_bytes();
+        msg[0..2].copy_from_slice(&len);
+        msg[4..6].copy_from_slice(&index.to_le_bytes());
+        msg[8..12].copy_from_slice(&flags.to_le_bytes());
+        msg[12..16].copy_from_slice(&addrs.to_le_bytes());
+        buf.extend_from_slice(&msg);
+    }
+
+    fn bsd_sa_in(ip: Ipv4Addr) -> [u8; 16] {
+        let mut b = [0u8; 16];
+        b[0] = 16;
+        b[1] = BSD_AF_INET;
+        b[4..8].copy_from_slice(&ip.octets());
+        b
+    }
+
+    fn bsd_sa_dl(iface: &str, mac: [u8; 6]) -> Vec<u8> {
+        let nlen = iface.len() as u8;
+        let total = 8 + iface.len() + 6;
+        let mut b = vec![0u8; total];
+        b[0] = total as u8;
+        b[1] = BSD_AF_LINK;
+        b[5] = nlen;
+        b[6] = 6;
+        b[8..8 + iface.len()].copy_from_slice(iface.as_bytes());
+        b[8 + iface.len()..].copy_from_slice(&mac);
+        b
+    }
+
+    #[test]
+    fn bsd_sysctl_buffers_give_gateway_subnet_and_mac() {
+        let mut dump = Vec::new();
+        // Scoped fallback on en1, then global default route on en0, plus /24 on-link route.
+        bsd_push_msg(
+            &mut dump,
+            5,
+            BSD_RTF_UP | BSD_RTF_GATEWAY | BSD_RTF_IFSCOPE,
+            BSD_RTA_DST | BSD_RTA_GATEWAY | BSD_RTA_NETMASK,
+            &[
+                &bsd_sa_in(Ipv4Addr::UNSPECIFIED),
+                &bsd_sa_in(Ipv4Addr::new(10, 0, 0, 1)),
+                &[0u8; 4],
+            ],
+        );
+        bsd_push_msg(
+            &mut dump,
+            4,
+            BSD_RTF_UP | BSD_RTF_GATEWAY,
+            BSD_RTA_DST | BSD_RTA_GATEWAY | BSD_RTA_NETMASK,
+            &[
+                &bsd_sa_in(Ipv4Addr::UNSPECIFIED),
+                &bsd_sa_in(Ipv4Addr::new(192, 168, 80, 1)),
+                &[0u8; 4],
+            ],
+        );
+        // Compressed /24 BSD netmask: sa_len = 7 -> [255, 255, 255].
+        bsd_push_msg(
+            &mut dump,
+            4,
+            BSD_RTF_UP,
+            BSD_RTA_DST | BSD_RTA_NETMASK,
+            &[
+                &bsd_sa_in(Ipv4Addr::new(192, 168, 80, 0)),
+                &[7, 0, 0, 0, 255, 255, 255],
+            ],
+        );
+
+        let (idx, gw) = parse_bsd_default_route(&dump, BSD_RT_MSGHDR_LEN).unwrap();
+        assert_eq!(idx, 4);
+        assert_eq!(gw, Ipv4Addr::new(192, 168, 80, 1));
+        assert_eq!(
+            parse_bsd_onlink_subnet(&dump, idx, gw, BSD_RT_MSGHDR_LEN),
+            Some((Ipv4Addr::new(192, 168, 80, 0), 24))
+        );
+
+        let mut arp = Vec::new();
+        bsd_push_msg(
+            &mut arp,
+            4,
+            BSD_RTF_UP,
+            BSD_RTA_DST | BSD_RTA_GATEWAY,
+            &[
+                &bsd_sa_in(gw),
+                &bsd_sa_dl("en0", [0xa4, 0x2b, 0xb0, 0x11, 0x22, 0x33]),
+            ],
+        );
+        assert_eq!(
+            parse_bsd_arp(&arp, gw, BSD_RT_MSGHDR_LEN),
+            Some([0xa4, 0x2b, 0xb0, 0x11, 0x22, 0x33])
+        );
+        assert_eq!(
+            parse_bsd_arp(&arp, Ipv4Addr::new(10, 0, 0, 1), BSD_RT_MSGHDR_LEN),
+            None
+        );
     }
 }

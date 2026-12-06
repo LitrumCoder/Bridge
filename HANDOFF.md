@@ -37,21 +37,16 @@
 | 7 | `02cd07f` | MIDI: протокол, парсер/трекер/jitter-буфер (proptest), поток проигрывания, Windows WinMM + loopMIDI, Linux ALSA через `dlopen`; p50 3,18 мс |
 | 8 | `e5de7e2` | состояния Pause/Leave/Rejoin, `NetworkMonitor`, профили сетей с автовыходом/автовозвратом, тесты на 3 узлах |
 | 9 | `08d8b42` | Desktop UI (Tauri 2 + Svelte 5), трей, автозапуск, `Subscribe`, журнал, настройки, подтверждение файлов, MIDI-настройки, оверлеи, Wayland fallback, Vitest/Playwright/`tauri-driver` CI |
-| 10 | (готово к коммиту) | Android: `crates/ffi` (UniFFI 0.32.2), X11 `X11Injector::text`, `apps/android` (Compose, ForegroundService `connectedDevice`, QR, Share/SAF, буфер/Tile, тачпад+клавиатура), JUnit/Compose/FFI + Android CI |
+| 10 | `5e4ff1d` | Android: `crates/ffi` (UniFFI 0.32.2), X11 `X11Injector::text`, `apps/android` (Compose, ForegroundService `connectedDevice`, QR, Share/SAF, буфер/Tile, тачпад+клавиатура), JUnit/Compose/FFI + Android CI |
+| macOS-final | (готово к коммиту) | `NSPasteboard` (lazy provider + concealed filter), `MacDragSource`/`MacDropTarget` (`NSDraggingDestination` + `NSFilePromiseProvider`), CoreMIDI (`midir` virtual ports), `sysctl`/`getifaddrs` `NetworkMonitor`, Carbon TIS раскладка, IOKit Caps Lock, цикл `NSApplication`, `macos_native.rs`, CI `macos-latest` |
 
 Задержка ввода через QUIC на loopback: p50 72 мкс, p99 119 мкс. Покрытие protocol + core — 92,9%.
 Bulk с LEDBAT (горло 40 Мбит/с, очередь 1 МБ): p99 пинга 15,7 мс при базовых 13,1 мс; стандартный контроллер — 203 мс.
 
-**macOS — в самом конце этапа** (решение владельца: нет техники Apple). Ввод 4c написан и собирается, всё
-остальное по macOS (буфер, drag, MIDI, сеть, раскладка, сборка UI) — `TODO(macOS-final)`, список в
-ROADMAP («Перенесено в конец этапа: macOS»). Таргеты `aarch64-apple-darwin` и `x86_64-unknown-linux-gnu`
-из rustup удалены ради места на C: — вернуть `rustup target add …` на этапе macOS.
+## Следующее: TODO прошлых вех и веха 11
 
-## Следующее: macOS-final, TODO и веха 11
-
-- macOS-final — `NSPasteboard`, `NSDraggingDestination`/`NSFilePromiseProvider`, CoreMIDI, `NetworkMonitor`, раскладка/Caps Lock, сборка Tauri;
-- TODO прошлых вех — виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS`), буфер на чистом Wayland (`ext-data-control`), Wayland `Deactivated`, раскладка на X11, Windows EDID, персистентные передачи, `mac_addrs`/`expires_at`, fuzz/bench, npm licenses;
-- 11 — выпуск этапа (актуализация README, ADR, `THIRD_PARTY_NOTICES`, финальные проверки).
+- TODO прошлых вех — виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS`) и `FILES` буфера, буфер на чистом Wayland (`ext-data-control`), Wayland `Deactivated`, раскладка на X11, Windows EDID, персистентные передачи, `mac_addrs`/`expires_at`, доп. fuzz/bench, npm licenses / `THIRD_PARTY_NOTICES`;
+- 11 — выпуск этапа (актуализация README, финализация ADR, правило брандмауэра в установщике Windows, финальные проверки).
 
 ## Окружение и подводные камни
 

@@ -52,24 +52,23 @@
 | 4a | готово, коммит `5337dae` |
 | 4b | готово (см. git log): Windows (LL-хуки, `SendInput`, мониторы с DPI, раскладка, lock-клавиши), X11 (XInput2 raw, grab, XTest, RandR), таблицы HID ↔ set 1 / evdev, `bridged` включает ввод сам; нативные тесты: Windows (`BRIDGE_PLATFORM_TESTS=1`), X11 под Xvfb/WSLg. Оверлеи (подсветка края, локатор) перенесены в веху 9 — их рисует UI-процесс |
 | 4c | готово, коммит `dd1f67a`: macOS (`CGEventTap` с подавлением, `CGEventPost` в HID-tap, `CGDisplay*`, онбординг Accessibility; проверено `cargo clippy --target aarch64-apple-darwin`, на Mac не запускалось), Wayland (барьеры InputCapture + EIS receiver, RemoteDesktop + EIS sender, restore token; на композиторе не проверено), выбор бэкенда по `XDG_SESSION_TYPE` |
-| 5 | готово, коммит `bebfe44`: протокол буфера, фича с ленивой выдачей, mock + интеграционные тесты, Windows (отложенный рендеринг, исключение из журнала Win+V) и X11 (владение `CLIPBOARD`, XFixes, INCR) с нативными тестами. macOS и чистый Wayland — `Unsupported` |
+| 5 | готово, коммит `bebfe44`: протокол буфера, фича с ленивой выдачей, mock + интеграционные тесты, Windows (отложенный рендеринг, исключение из журнала Win+V) и X11 (владение `CLIPBOARD`, XFixes, INCR) с нативными тестами; macOS `NSPasteboard` добавлен в блоке `macOS-final`. Чистый Wayland — `Unsupported` (`TODO(M5+)`) |
 | 6a | готово, коммит `aa1ce8c`: протокол файлов с валидацией путей, движок (ведёт приёмник, до 4 файлов параллельно, докачка по `.bridgepart` + sidecar, BLAKE3, `Restart` при изменении источника, отмена, mtime, конфликты `имя (1)`), bulk-соединение с LEDBAT-контроллером, `bridge send/transfers/cancel`; интеграционные тесты на netsim и тест p99 ввода под нагрузкой (24 МБ; 2 ГБ — `BRIDGE_LONG_TESTS=1`) |
 | 6b | готово, коммит `df00f89`: роутер передаёт зажатую кнопку при перетаскивании файлов, `DragOffer`/`DragResult`, staging с ожиданием завершения, mock + интеграционный drag (сброс, отмена, «передумал»); Windows OLE (полосы у краёв как drop target, `DoDragDrop` с `CF_HDROP`), X11 XDND обеих ролей с нативным тестом. Spike `DoDragDrop` под `SendInput` и «в окно DAW» — ручные проверки D1–D6; виртуальные файлы Windows — TODO |
 | 7 | готово, коммит `02cd07f`: протокол MIDI с проверкой сообщений, парсер/трекер нот/jitter-буфер в ядре (proptest), фича с потоком проигрывания и отпусканием нот при разрыве, Windows (WinMM + loopMIDI; spike WMS: нужен SDK — TODO), Linux (ALSA через `dlopen`, на живой системе не проверено); netsim: порядок и полнота при потерях 5 %; задержка p50 3,18 мс / p99 4,0 мс с буфером 3 мс, бенчмарк `midi/note_instrument_to_daw_loopback` |
 | 8 | готово, коммит `e5de7e2`: `DeviceStateMachine` (Pause/Resume/Leave/Rejoin, сеть с дебаунсом 3 с, профили с `auto_join`), `NetworkMonitor` (Windows IP Helper, Linux `/proc`), `profiles.toml`, выход с `LEAVING` без передозвона, возврат с дозвоном, фичи на паузе, `bridge pause/resume/leave/rejoin/profiles/profile`; интеграционные тесты на 3 узлах |
 | 9 | готово, коммит `08d8b42`: Tauri 2 + Svelte 5 (трей, автозапуск `bridged` и UI, подписка `Subscribe`, 7 разделов включая «Журнал», SVG-редактор раскладки с правкой размеров в мм, подтверждение входящих файлов, выбор MIDI-портов и jitter-буфера, оверлеи перехода и локатора, запасной режим Wayland, проверка UID на Unix IPC, Vitest + Playwright + `tauri-driver` в CI) |
-| 10 | готово (см. git log): `crates/ffi` на UniFFI 0.32.2 (`BridgeNode`, `AndroidClipboard`, `TouchpadFeature`), ввод текста на X11 через временные keysym (`X11Injector::text`), `Remap::relative_source` для устройств без `Enter`, `apps/android` (Kotlin + Jetpack Compose, Foreground Service `connectedDevice`, `MulticastLock`, `NetworkCallback`, CameraX + ZXing QR, `ACTION_SEND`/`ACTION_SEND_MULTIPLE`, SAF-экспорт, `ClipboardTileService`, тачпад и клавиатура), JUnit + Compose + JNI-интеграционные тесты и Android CI (cargo-ndk + эмулятор) |
+| 10 | готово, коммит `5e4ff1d`: `crates/ffi` на UniFFI 0.32.2 (`BridgeNode`, `AndroidClipboard`, `TouchpadFeature`), ввод текста на X11 через временные keysym (`X11Injector::text`), `Remap::relative_source` для устройств без `Enter`, `apps/android` (Kotlin + Jetpack Compose, Foreground Service `connectedDevice`, `MulticastLock`, `NetworkCallback`, CameraX + ZXing QR, `ACTION_SEND`/`ACTION_SEND_MULTIPLE`, SAF-экспорт, `ClipboardTileService`, тачпад и клавиатура), JUnit + Compose + JNI-интеграционные тесты и Android CI (cargo-ndk + эмулятор) |
+| macOS-final | готово (см. git log): `NSPasteboard` с `org.nspasteboard.ConcealedType` и ленивой выдачей, перетаскивание (`NSDraggingDestination` + `NSFilePromiseProvider`), виртуальные MIDI-порты CoreMIDI (`midir`), `NetworkMonitor` (`sysctl NET_RT_DUMP`/`NET_RT_FLAGS` + `getifaddrs`), синхронизация раскладки (Carbon Text Input Sources), Caps Lock через IOKit `IOHIDSetModifierLockState`, цикл `NSApplication` в `bridged`, нативные тесты и матрица CI `macos-latest` (подпись/нотаризация релиза — через опциональные секреты Apple) |
 
-## Перенесено в конец этапа: macOS
+## Блок macOS в конце этапа (реализован)
 
+У владельца нет локального Mac, поэтому весь оставшийся код macOS написан под кросс-проверку `cargo clippy --target aarch64-apple-darwin` и проверяется в GitHub Actions на `macos-latest`:
 
-Владелец попросил закончить всё по macOS в последнюю очередь: у него нет техники Apple, проверить нечем.
-Ввод (веха 4c) уже написан и собирается. Остальное (`TODO(macOS-final)`):
-
-- буфер обмена (`NSPasteboard`, опрос `changeCount`, data provider, `org.nspasteboard.ConcealedType`);
-- перетаскивание (file promises), виртуальные MIDI-порты CoreMIDI, `NetworkMonitor`;
-- синхронизация раскладки (Text Input Sources), Caps Lock через IOKit;
-- сборка Tauri-приложения и подпись/нотаризация.
+- буфер обмена (`NSPasteboard`, опрос `changeCount`, data provider, `org.nspasteboard.ConcealedType`) — готово;
+- перетаскивание (`NSDraggingDestination` + `NSFilePromiseProvider`), виртуальные MIDI-порты CoreMIDI, `NetworkMonitor` (`sysctl`/`getifaddrs`) — готово;
+- синхронизация раскладки (Text Input Sources), Caps Lock через IOKit `IOHIDSetModifierLockState`, цикл `NSApplication` в `bridged` — готово;
+- сборка Tauri-приложения на `macos-latest` в CI; подпись/нотаризация в `release.yml` включаются при заданных Apple secrets (иначе сборка идёт без подписи).
 
 ## Отложено с этапа 1 (явные TODO)
 
@@ -89,7 +88,6 @@
 - XDS (direct save) для X11 (ADR-0008).
 - MIDI 2.0 / UMP (ADR-0009).
 - CI с реальным Wayland-композитором (ADR-0015).
-- macOS: синхронизация раскладки через Text Input Sources; Caps Lock через IOKit (`TODO(M4c+)`).
 - Wayland: раскладка и Lock-клавиши (нет в порталах), синтетический возврат курсора после `Deactivated`
   (`TODO(M4c+)`); режим «переключение по хоткею» без InputCapture — веха 9.
 - MIDI на Android.

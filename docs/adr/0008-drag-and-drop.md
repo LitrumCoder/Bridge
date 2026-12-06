@@ -1,6 +1,6 @@
 # ADR-0008. Перетаскивание файлов между устройствами
 
-Статус: Принято (веха 6b: Windows, X11; виртуальные файлы и macOS — позже)
+Статус: Принято (веха 6b: Windows, X11; macOS-final: `NSDraggingDestination` + `NSFilePromiseProvider`; виртуальные файлы Windows — позже)
 
 ## Контекст
 
@@ -63,7 +63,9 @@
   - Нативный тест под Xvfb/WSLg проверяет, что обе роли говорят друг с другом.
 - **Wayland** — `native_drag()` отдаёт `Unsupported`. `DragOffer` принимается как обычная передача в папку
   загрузок. На стороне источника перетаскивание с Wayland-устройства недоступно.
-- **macOS** — в конце этапа (ROADMAP).
+- **macOS** (`macos/dnd.rs`, реализовано в блоке `macOS-final`).
+  - Источник: 4 прозрачные borderless non-activating панели `NSPanel` по 2 pt вдоль внешних краёв виртуального рабочего стола (`BridgeDragEdgeView` с `NSDraggingDestination`) и полноэкранная панель `hold`, перехватывающая локальный сброс без действий на источнике.
+  - Приёмник: `MacDropTarget` открывает временную 2×2 панель под курсором (`NSEvent::mouseLocation`) и запускает `beginDraggingSessionWithItems:event:source:` с `NSFilePromiseProvider` (`public.data` / `public.folder`) на фоновой `NSOperationQueue`, ожидая `DropProgress` до копирования из staging.
 - Spike «`DoDragDrop` под `SendInput`» на этой машине не запускался: drag по живому рабочему столу владельца
   мог бы скопировать файлы. Он вынесен в MANUAL_TESTS (D1–D3).
 
