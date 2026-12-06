@@ -11,6 +11,7 @@
 //! injected cursor and button. The drop target reads the paths when it drops;
 //! `GetData` waits until the transfer is complete.
 
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -18,13 +19,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_FAIL,
-    E_NOTIMPL, HGLOBAL, HWND, LPARAM, LRESULT, OLE_E_ADVISENOTSUPPORTED, POINTL, S_OK, WPARAM,
+    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, DV_E_LINDEX,
+    E_FAIL, E_NOTIMPL, E_POINTER, HGLOBAL, HWND, LPARAM, LRESULT, OLE_E_ADVISENOTSUPPORTED, POINTL,
+    S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
     DATADIR_GET, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC,
-    IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+    IEnumSTATDATA, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG,
+    STGC, STGMEDIUM, STGMEDIUM_0, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END,
+    STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -35,7 +40,10 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP, SHCreateStdEnumFmtEtc};
+use windows::Win32::UI::Shell::{
+    DROPFILES, DragQueryFileW, FD_ATTRIBUTES, FD_FILESIZE, FD_PROGRESSUI, FILEDESCRIPTORW, HDROP,
+    SHCreateStdEnumFmtEtc,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, HWND_TOPMOST, KillTimer, LWA_ALPHA, MSG, PostMessageW, PostQuitMessage,
@@ -53,6 +61,28 @@ const WM_HOLD: u32 = WM_APP + 10;
 const WM_FINISH: u32 = WM_APP + 11;
 const POLL_MS: u32 = 50;
 
+const MAX_HDROP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const VIRTUAL_WAIT_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+const STG_E_ACCESSDENIED_HR: HRESULT = HRESULT(-2147287035i32);
+
+fn cf_file_descriptor() -> u16 {
+    static F: OnceLock<u16> = OnceLock::new();
+    *F.get_or_init(|| unsafe {
+        windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(
+            w!("FileGroupDescriptorW").as_ptr(),
+        ) as u16
+    })
+}
+
+fn cf_file_contents() -> u16 {
+    static F: OnceLock<u16> = OnceLock::new();
+    *F.get_or_init(|| unsafe {
+        windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(
+            w!("FileContents").as_ptr(),
+        ) as u16
+    })
+}
+
 fn hdrop_format() -> FORMATETC {
     FORMATETC {
         cfFormat: CF_HDROP.0,
@@ -61,6 +91,60 @@ fn hdrop_format() -> FORMATETC {
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
     }
+}
+
+fn descriptor_format() -> FORMATETC {
+    FORMATETC {
+        cfFormat: cf_file_descriptor(),
+        ptd: std::ptr::null_mut(),
+        dwAspect: 1,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+fn contents_format(index: i32) -> FORMATETC {
+    FORMATETC {
+        cfFormat: cf_file_contents(),
+        ptd: std::ptr::null_mut(),
+        dwAspect: 1,
+        lindex: index,
+        tymed: TYMED_ISTREAM.0 as u32,
+    }
+}
+
+/// Builds a Windows `FILEGROUPDESCRIPTORW` HGLOBAL payload for `items`.
+pub(crate) fn file_group_descriptor_w_bytes(items: &[DropItem]) -> Vec<u8> {
+    let desc_size = std::mem::size_of::<FILEDESCRIPTORW>();
+    let mut out = Vec::with_capacity(4 + items.len().max(1) * desc_size);
+    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    for item in items {
+        let mut fd = FILEDESCRIPTORW {
+            dwFlags: (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_PROGRESSUI.0) as u32,
+            dwFileAttributes: if item.is_dir {
+                FILE_ATTRIBUTE_DIRECTORY.0
+            } else {
+                FILE_ATTRIBUTE_NORMAL.0
+            },
+            nFileSizeHigh: (item.size >> 32) as u32,
+            nFileSizeLow: item.size as u32,
+            ..Default::default()
+        };
+        let name = item
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("item");
+        let mut c_name = [0u16; 260];
+        for (dst, ch) in c_name[..259].iter_mut().zip(name.encode_utf16()) {
+            *dst = ch;
+        }
+        fd.cFileName = c_name;
+        // SAFETY: `FILEDESCRIPTORW` is a `#[repr(C, packed(1))]` POD value covering `desc_size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts((&raw const fd).cast::<u8>(), desc_size) };
+        out.extend_from_slice(bytes);
+    }
+    out
 }
 
 /// `DROPFILES` followed by NUL-separated wide paths and a final NUL.
@@ -430,33 +514,269 @@ impl DragSource for WinDragSource {
     }
 }
 
+struct StreamState {
+    file: Option<std::fs::File>,
+    pos: u64,
+    waited: bool,
+}
+
+#[implement(IStream)]
+struct StagingFileStream {
+    path: PathBuf,
+    size: u64,
+    progress: Arc<dyn DropProgress>,
+    state: Mutex<StreamState>,
+}
+
+impl StagingFileStream {
+    fn new(path: PathBuf, size: u64, progress: Arc<dyn DropProgress>) -> Self {
+        Self {
+            path,
+            size,
+            progress,
+            state: Mutex::new(StreamState {
+                file: None,
+                pos: 0,
+                waited: false,
+            }),
+        }
+    }
+
+    fn ensure_ready(&self) -> Result<u64, HRESULT> {
+        let already = self.state.lock().unwrap_or_else(|p| p.into_inner()).waited;
+        if !already && !self.progress.wait_complete(VIRTUAL_WAIT_TIMEOUT) {
+            return Err(E_FAIL);
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.waited = true;
+        if guard.file.is_none() {
+            let mut f = std::fs::File::open(&self.path).map_err(|_| E_FAIL)?;
+            if guard.pos > 0 {
+                let _ = f.seek(SeekFrom::Start(guard.pos));
+            }
+            guard.file = Some(f);
+        }
+        let disk_len = guard
+            .file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .unwrap_or(self.size);
+        Ok(disk_len)
+    }
+}
+
+impl ISequentialStream_Impl for StagingFileStream_Impl {
+    fn Read(
+        &self,
+        pv: *mut core::ffi::c_void,
+        cb: u32,
+        pcbread: *mut u32,
+    ) -> windows_core::HRESULT {
+        if pv.is_null() {
+            return E_POINTER;
+        }
+        if !pcbread.is_null() {
+            // SAFETY: caller provided writable `pcbread`.
+            unsafe { *pcbread = 0 };
+        }
+        if cb == 0 {
+            return S_OK;
+        }
+        if let Err(hr) = self.ensure_ready() {
+            return hr;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(ref mut f) = guard.file else {
+            return E_FAIL;
+        };
+        // SAFETY: `pv` points to at least `cb` writable bytes per COM `ISequentialStream::Read`.
+        let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
+        match f.read(buf) {
+            Ok(n) => {
+                guard.pos += n as u64;
+                if !pcbread.is_null() {
+                    // SAFETY: `pcbread` is non-null.
+                    unsafe { *pcbread = n as u32 };
+                }
+                if n == cb as usize { S_OK } else { S_FALSE }
+            }
+            Err(_) => E_FAIL,
+        }
+    }
+
+    fn Write(
+        &self,
+        _pv: *const core::ffi::c_void,
+        _cb: u32,
+        _pcbwritten: *mut u32,
+    ) -> windows_core::HRESULT {
+        STG_E_ACCESSDENIED_HR
+    }
+}
+
+impl IStream_Impl for StagingFileStream_Impl {
+    fn Seek(
+        &self,
+        dlibmove: i64,
+        dworigin: STREAM_SEEK,
+        plibnewposition: *mut u64,
+    ) -> windows_core::Result<()> {
+        let size = self.ensure_ready().map_err(windows::core::Error::from)?;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let base = match dworigin {
+            STREAM_SEEK_SET => 0i128,
+            STREAM_SEEK_CUR => i128::from(guard.pos),
+            STREAM_SEEK_END => i128::from(size),
+            _ => return Err(E_FAIL.into()),
+        };
+        let target = base + i128::from(dlibmove);
+        if target < 0 {
+            return Err(E_FAIL.into());
+        }
+        let pos = target as u64;
+        if let Some(ref mut f) = guard.file {
+            f.seek(SeekFrom::Start(pos))
+                .map_err(|_| windows::core::Error::from(E_FAIL))?;
+        }
+        guard.pos = pos;
+        if !plibnewposition.is_null() {
+            // SAFETY: caller supplied `plibnewposition`.
+            unsafe { *plibnewposition = pos };
+        }
+        Ok(())
+    }
+
+    fn SetSize(&self, _libnewsize: u64) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn CopyTo(
+        &self,
+        _pstm: windows_core::Ref<IStream>,
+        _cb: u64,
+        _pcbread: *mut u64,
+        _pcbwritten: *mut u64,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Commit(&self, _grfcommitflags: &STGC) -> windows_core::Result<()> {
+        Ok(())
+    }
+
+    fn Revert(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+
+    fn LockRegion(
+        &self,
+        _liboffset: u64,
+        _cb: u64,
+        _dwlocktype: &LOCKTYPE,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn UnlockRegion(
+        &self,
+        _liboffset: u64,
+        _cb: u64,
+        _dwlocktype: u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Stat(&self, pstatstg: *mut STATSTG, _grfstatflag: &STATFLAG) -> windows_core::Result<()> {
+        if pstatstg.is_null() {
+            return Err(E_POINTER.into());
+        }
+        let size = self.ensure_ready().map_err(windows::core::Error::from)?;
+        // SAFETY: `pstatstg` is a valid out-pointer provided by caller.
+        unsafe {
+            *pstatstg = STATSTG {
+                r#type: STGTY_STREAM.0 as u32,
+                cbSize: size,
+                ..Default::default()
+            };
+        }
+        Ok(())
+    }
+
+    fn Clone(&self) -> windows_core::Result<IStream> {
+        let pos = self.state.lock().unwrap_or_else(|p| p.into_inner()).pos;
+        let cloned = StagingFileStream::new(self.path.clone(), self.size, self.progress.clone());
+        cloned.state.lock().unwrap_or_else(|p| p.into_inner()).pos = pos;
+        Ok(cloned.into())
+    }
+}
+
 #[implement(IDataObject)]
 struct StagedFiles {
-    paths: Vec<PathBuf>,
+    items: Vec<DropItem>,
+    allow_hdrop: bool,
     progress: Arc<dyn DropProgress>,
 }
 
-fn is_hdrop(f: *const FORMATETC) -> bool {
-    // SAFETY: OLE passes a valid FORMATETC.
-    let f = unsafe { &*f };
+fn is_hdrop(f: &FORMATETC) -> bool {
     f.cfFormat == CF_HDROP.0 && f.tymed & TYMED_HGLOBAL.0 as u32 != 0
+}
+
+fn is_descriptor(f: &FORMATETC) -> bool {
+    f.cfFormat == cf_file_descriptor() && f.tymed & TYMED_HGLOBAL.0 as u32 != 0
+}
+
+fn is_contents(f: &FORMATETC) -> bool {
+    f.cfFormat == cf_file_contents() && f.tymed & TYMED_ISTREAM.0 as u32 != 0
 }
 
 impl IDataObject_Impl for StagedFiles_Impl {
     fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
-        if !is_hdrop(format) {
-            return Err(DV_E_FORMATETC.into());
+        // SAFETY: OLE passes a valid FORMATETC.
+        let fmt = unsafe { &*format };
+        if is_descriptor(fmt) {
+            let bytes = file_group_descriptor_w_bytes(&self.items);
+            let h = hglobal_from(&bytes)?;
+            return Ok(STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 { hGlobal: h },
+                pUnkForRelease: std::mem::ManuallyDrop::new(None),
+            });
         }
-        // The target reads the files right after the drop: they must be complete.
-        if !self.progress.wait_complete(Duration::from_secs(6 * 3600)) {
-            return Err(E_FAIL.into());
+        if is_contents(fmt) {
+            let Ok(idx) = usize::try_from(fmt.lindex) else {
+                return Err(DV_E_LINDEX.into());
+            };
+            let Some(item) = self.items.get(idx) else {
+                return Err(DV_E_LINDEX.into());
+            };
+            if item.is_dir {
+                return Err(DV_E_LINDEX.into());
+            }
+            let stream: IStream =
+                StagingFileStream::new(item.path.clone(), item.size, self.progress.clone()).into();
+            return Ok(STGMEDIUM {
+                tymed: TYMED_ISTREAM.0 as u32,
+                u: STGMEDIUM_0 {
+                    pstm: std::mem::ManuallyDrop::new(Some(stream)),
+                },
+                pUnkForRelease: std::mem::ManuallyDrop::new(None),
+            });
         }
-        let h = hglobal_from(&dropfiles_bytes(&self.paths))?;
-        Ok(STGMEDIUM {
-            tymed: TYMED_HGLOBAL.0 as u32,
-            u: STGMEDIUM_0 { hGlobal: h },
-            pUnkForRelease: std::mem::ManuallyDrop::new(None),
-        })
+        if self.allow_hdrop && is_hdrop(fmt) {
+            // Physical paths require the staged files to be completely downloaded.
+            if !self.progress.wait_complete(VIRTUAL_WAIT_TIMEOUT) {
+                return Err(E_FAIL.into());
+            }
+            let paths: Vec<PathBuf> = self.items.iter().map(|i| i.path.clone()).collect();
+            let h = hglobal_from(&dropfiles_bytes(&paths))?;
+            return Ok(STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 { hGlobal: h },
+                pUnkForRelease: std::mem::ManuallyDrop::new(None),
+            });
+        }
+        Err(DV_E_FORMATETC.into())
     }
 
     fn GetDataHere(&self, _f: *const FORMATETC, _m: *mut STGMEDIUM) -> windows::core::Result<()> {
@@ -464,8 +784,18 @@ impl IDataObject_Impl for StagedFiles_Impl {
     }
 
     fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
-        if is_hdrop(format) {
+        // SAFETY: OLE passes a valid FORMATETC.
+        let fmt = unsafe { &*format };
+        if is_descriptor(fmt) || (self.allow_hdrop && is_hdrop(fmt)) {
             S_OK
+        } else if is_contents(fmt) {
+            if let Ok(idx) = usize::try_from(fmt.lindex)
+                && self.items.get(idx).is_some_and(|i| !i.is_dir)
+            {
+                S_OK
+            } else {
+                DV_E_LINDEX
+            }
         } else {
             DV_E_FORMATETC
         }
@@ -490,8 +820,12 @@ impl IDataObject_Impl for StagedFiles_Impl {
         if direction != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
-        // SAFETY: one valid FORMATETC.
-        unsafe { SHCreateStdEnumFmtEtc(&[hdrop_format()]) }
+        let mut list = vec![descriptor_format(), contents_format(-1)];
+        if self.allow_hdrop {
+            list.push(hdrop_format());
+        }
+        // SAFETY: slice of valid FORMATETC descriptors.
+        unsafe { SHCreateStdEnumFmtEtc(&list) }
     }
 
     fn DAdvise(
@@ -543,8 +877,10 @@ fn run_drag(items: Vec<DropItem>, progress: Arc<dyn DropProgress>, sink: Arc<dyn
     while !button_down() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+    let total_bytes: u64 = items.iter().map(|i| i.size).fold(0, u64::saturating_add);
     let data: IDataObject = StagedFiles {
-        paths: items.into_iter().map(|i| i.path).collect(),
+        items,
+        allow_hdrop: total_bytes <= MAX_HDROP_BYTES,
         progress,
     }
     .into();
@@ -601,5 +937,48 @@ mod tests {
             .collect();
         let expect: Vec<u16> = "C:\\a\0D:\\б\0\0".encode_utf16().collect();
         assert_eq!(units, expect);
+    }
+
+    #[test]
+    fn virtual_file_descriptor_and_stream_read_seek() {
+        let dir = std::env::temp_dir().join(format!("bridge-vf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("song.wav");
+        std::fs::write(&file_path, b"RIFF12345678").unwrap();
+
+        let items = vec![DropItem {
+            path: file_path.clone(),
+            is_dir: false,
+            size: 12,
+        }];
+        let fgd = file_group_descriptor_w_bytes(&items);
+        let desc_size = std::mem::size_of::<FILEDESCRIPTORW>();
+        assert_eq!(fgd.len(), 4 + desc_size);
+        assert_eq!(u32::from_le_bytes(fgd[..4].try_into().unwrap()), 1);
+
+        struct Ready;
+        impl DropProgress for Ready {
+            fn wait_complete(&self, _: Duration) -> bool {
+                true
+            }
+        }
+        let stream: IStream = StagingFileStream::new(file_path, 12, Arc::new(Ready)).into();
+        let mut buf = [0u8; 4];
+        let mut read = 0u32;
+        // SAFETY: valid buffer of 4 bytes and valid `read` pointer.
+        let hr = unsafe { stream.Read(buf.as_mut_ptr().cast(), 4, Some(&mut read)) };
+        assert_eq!(hr, S_OK);
+        assert_eq!((read, &buf), (4, b"RIFF"));
+        let mut new_pos = 0u64;
+        // SAFETY: valid seek on opened stream with valid `new_pos` out-pointer.
+        unsafe { stream.Seek(-4, STREAM_SEEK_END, Some(&mut new_pos)) }.unwrap();
+        assert_eq!(new_pos, 8);
+        // SAFETY: valid buffer read.
+        let hr = unsafe { stream.Read(buf.as_mut_ptr().cast(), 4, Some(&mut read)) };
+        assert_eq!(hr, S_OK);
+        assert_eq!(&buf, b"5678");
+        drop(stream);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

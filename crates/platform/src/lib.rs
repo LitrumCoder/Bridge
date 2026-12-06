@@ -74,11 +74,18 @@ pub fn native_clipboard() -> Result<Arc<dyn Clipboard>, PlatformError> {
     }
     #[cfg(target_os = "linux")]
     {
-        if linux_wayland::is_wayland_session() && std::env::var_os("DISPLAY").is_none() {
-            // TODO(M5+): ext-data-control-v1 / zwlr-data-control-v1.
-            return Err(PlatformError::Unsupported(
-                "clipboard sharing on Wayland without XWayland is not implemented yet".into(),
-            ));
+        if linux_wayland::is_wayland_session() {
+            match linux_wayland::WaylandClipboard::new() {
+                Ok(c) => return Ok(Arc::new(c)),
+                Err(wl_err) => {
+                    if std::env::var_os("DISPLAY").is_some()
+                        && let Ok(x) = linux_x11::X11Clipboard::new()
+                    {
+                        return Ok(Arc::new(x));
+                    }
+                    return Err(wl_err);
+                }
+            }
         }
         Ok(Arc::new(linux_x11::X11Clipboard::new()?))
     }
@@ -94,7 +101,6 @@ pub fn native_clipboard() -> Result<Arc<dyn Clipboard>, PlatformError> {
     }
 }
 
-// TODO(M6b+): FILES clipboard format through the files engine (virtual files).
 // Edge glow and shake locator overlays are rendered by `apps/desktop/src-tauri/src/overlays.rs`.
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -203,6 +209,7 @@ pub trait DragSource: Send + Sync + 'static {
 pub struct DropItem {
     pub path: std::path::PathBuf,
     pub is_dir: bool,
+    pub size: u64,
 }
 
 pub trait DropSink: Send + Sync + 'static {

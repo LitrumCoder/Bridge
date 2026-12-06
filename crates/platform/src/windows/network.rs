@@ -75,3 +75,21 @@ fn unsafe_zeroed() -> MIB_IPFORWARDROW {
     // SAFETY: a plain C struct of integers and unions of integers.
     unsafe { std::mem::zeroed() }
 }
+
+pub(crate) fn peer_mac_for_ip(ip: Ipv4Addr) -> Option<[u8; 6]> {
+    let target = u32::from_ne_bytes(ip.octets());
+    // SAFETY: the buffer is sized by the first call and holds a MIB_IPNETTABLE.
+    let net = table::<MIB_IPNETTABLE>(|p, s| unsafe { GetIpNetTable(p, s, 0) })?;
+    // SAFETY: rows are read within dwNumEntries.
+    unsafe {
+        let t = &*(net.as_ptr() as *const MIB_IPNETTABLE);
+        let rows = std::slice::from_raw_parts(t.table.as_ptr(), t.dwNumEntries as usize);
+        rows.iter()
+            .filter(|r| r.dwAddr == target && r.dwPhysAddrLen == 6)
+            .find_map(|r| {
+                let mut m = [0u8; 6];
+                m.copy_from_slice(&r.bPhysAddr[..6]);
+                (m != [0; 6]).then_some(m)
+            })
+    }
+}

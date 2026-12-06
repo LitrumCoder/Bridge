@@ -6,6 +6,7 @@
 //! Not tested against a real compositor yet (LIMITATIONS, MANUAL_TESTS I13).
 
 mod capture;
+mod clipboard;
 mod inject;
 
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 pub use capture::WaylandCapture;
+pub use clipboard::WaylandClipboard;
 pub use inject::WaylandInjector;
 
 use crate::{LocalScreen, Platform, PlatformError, ScreenInfo};

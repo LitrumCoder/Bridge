@@ -19,6 +19,7 @@ pub const ALL_PERMISSIONS: [PermissionId; 4] = [
     PermissionId::MIDI,
 ];
 const MAX_ADDRS: usize = 8;
+const MAX_MACS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrustedPeer {
@@ -28,8 +29,12 @@ pub struct TrustedPeer {
     pub granted: Vec<PermissionId>,
     /// Last addresses the peer was reached at, newest first (manual add by IP lands here).
     pub addrs: Vec<SocketAddr>,
+    /// Observed LAN MAC addresses for the peer (newest first, optional hardware hint).
+    pub mac_addrs: Vec<String>,
     pub added_at: u64,
     pub last_seen: Option<u64>,
+    /// Optional unix-timestamp expiry after which trust lapses until re-paired.
+    pub expires_at: Option<u64>,
 }
 
 impl TrustedPeer {
@@ -40,9 +45,16 @@ impl TrustedPeer {
             name: None,
             granted: ALL_PERMISSIONS.to_vec(),
             addrs: Vec::new(),
+            mac_addrs: Vec::new(),
             added_at: unix_now(),
             last_seen: None,
+            expires_at: None,
         }
+    }
+
+    /// Whether this record has passed its configured expiration time.
+    pub fn is_expired(&self, now: u64) -> bool {
+        self.expires_at.is_some_and(|exp| now >= exp)
     }
 }
 
@@ -60,9 +72,13 @@ struct Record {
     granted: Vec<u16>,
     #[serde(default)]
     addrs: Vec<SocketAddr>,
+    #[serde(default)]
+    mac_addrs: Vec<String>,
     added_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_seen: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<u64>,
 }
 
 #[derive(Default)]
@@ -111,8 +127,10 @@ impl TrustStore {
                     name: r.name,
                     granted: r.granted.into_iter().map(PermissionId).collect(),
                     addrs: r.addrs,
+                    mac_addrs: r.mac_addrs,
                     added_at: r.added_at,
                     last_seen: r.last_seen,
+                    expires_at: r.expires_at,
                 },
             );
         }
@@ -162,6 +180,12 @@ impl TrustStore {
     }
 
     pub fn note_seen(&self, id: &DeviceId, name: &str, addr: Option<SocketAddr>) {
+        let mac = match addr {
+            Some(SocketAddr::V4(v4)) => {
+                bridge_platform::network::peer_mac_for_ip(*v4.ip()).map(format_mac)
+            }
+            _ => None,
+        };
         self.update(id, |p| {
             p.name = Some(name.to_owned());
             p.last_seen = Some(unix_now());
@@ -170,7 +194,39 @@ impl TrustStore {
                 p.addrs.insert(0, a);
                 p.addrs.truncate(MAX_ADDRS);
             }
+            if let Some(m) = mac {
+                record_mac(&mut p.mac_addrs, m);
+            }
         });
+    }
+
+    /// Records a normalized MAC address for an existing trusted peer.
+    pub fn note_mac(&self, id: &DeviceId, mac: &str) -> bool {
+        let normalized = mac.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return false;
+        }
+        self.update(id, |p| record_mac(&mut p.mac_addrs, normalized))
+    }
+
+    /// Sets or clears the unix-timestamp expiry of an existing trusted peer.
+    pub fn set_expires_at(&self, id: &DeviceId, expires_at: Option<u64>) -> bool {
+        self.update(id, |p| p.expires_at = expires_at)
+    }
+
+    /// Removes all peers whose `expires_at` timestamp has passed; returns how many were removed.
+    pub fn purge_expired(&self) -> usize {
+        let now = unix_now();
+        let removed = {
+            let mut state = self.lock();
+            let before = state.peers.len();
+            state.peers.retain(|_, p| !p.is_expired(now));
+            before - state.peers.len()
+        };
+        if removed > 0 {
+            self.save();
+        }
+        removed
     }
 
     /// Lets unknown certificates through TLS until `until` (pairing window).
@@ -189,8 +245,10 @@ impl TrustStore {
                     name: p.name,
                     granted: p.granted.iter().map(|g| g.0).collect(),
                     addrs: p.addrs,
+                    mac_addrs: p.mac_addrs,
                     added_at: p.added_at,
                     last_seen: p.last_seen,
+                    expires_at: p.expires_at,
                 })
                 .collect(),
         };
@@ -205,7 +263,11 @@ impl TrustStore {
 
 impl TrustPolicy for TrustStore {
     fn is_trusted(&self, id: &DeviceId) -> bool {
-        self.lock().peers.contains_key(id)
+        let now = unix_now();
+        self.lock()
+            .peers
+            .get(id)
+            .is_some_and(|p| !p.is_expired(now))
     }
 
     fn pairing_open(&self) -> bool {
@@ -229,6 +291,19 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn format_mac(mac: [u8; 6]) -> String {
+    format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    )
+}
+
+fn record_mac(macs: &mut Vec<String>, mac: String) {
+    macs.retain(|x| *x != mac);
+    macs.insert(0, mac);
+    macs.truncate(MAX_MACS);
 }
 
 #[cfg(test)]
@@ -269,5 +344,64 @@ mod tests {
         assert!(store.pairing_open());
         store.set_pairing_until(None);
         assert!(!store.pairing_open());
+    }
+
+    #[test]
+    fn mac_addrs_persist_dedup_and_cap() {
+        let dir = std::env::temp_dir().join(format!("bridge-trust-mac-{}", std::process::id()));
+        let path = dir.join("trust.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TrustStore::open(&path).expect("store");
+        let id = DeviceId([8; 32]);
+        store.insert(TrustedPeer::own_device(id));
+        for mac in [
+            "aa:bb:cc:dd:ee:01",
+            "AA:BB:CC:DD:EE:02",
+            "aa:bb:cc:dd:ee:03",
+            "aa:bb:cc:dd:ee:04",
+            "aa:bb:cc:dd:ee:05",
+            "aa:bb:cc:dd:ee:02",
+        ] {
+            assert!(store.note_mac(&id, mac));
+        }
+
+        let reloaded = TrustStore::open(&path).expect("reload");
+        let p = reloaded.get(&id).expect("peer");
+        assert_eq!(
+            p.mac_addrs,
+            vec![
+                "aa:bb:cc:dd:ee:02",
+                "aa:bb:cc:dd:ee:05",
+                "aa:bb:cc:dd:ee:04",
+                "aa:bb:cc:dd:ee:03",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_peer_is_rejected_and_purged() {
+        let dir = std::env::temp_dir().join(format!("bridge-trust-exp-{}", std::process::id()));
+        let path = dir.join("trust.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TrustStore::open(&path).expect("store");
+        let expired_id = DeviceId([1; 32]);
+        let fresh_id = DeviceId([2; 32]);
+        store.insert(TrustedPeer::own_device(expired_id));
+        store.insert(TrustedPeer::own_device(fresh_id));
+        let now = unix_now();
+        assert!(store.set_expires_at(&expired_id, Some(now.saturating_sub(1))));
+        assert!(store.set_expires_at(&fresh_id, Some(now + 3600)));
+
+        assert!(!store.is_trusted(&expired_id));
+        assert!(store.is_trusted(&fresh_id));
+        assert_eq!(store.purge_expired(), 1);
+        assert!(store.get(&expired_id).is_none());
+        assert!(store.get(&fresh_id).is_some());
+
+        let reloaded = TrustStore::open(&path).expect("reload");
+        assert!(reloaded.get(&expired_id).is_none());
+        assert!(reloaded.get(&fresh_id).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

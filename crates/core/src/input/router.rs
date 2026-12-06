@@ -43,6 +43,8 @@ pub enum CaptureEvent {
         dx: i32,
         dy: i32,
     },
+    /// Wayland `InputCapture.Deactivated` when the user exits capture via compositor key.
+    Deactivated,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +62,7 @@ pub enum ReturnReason {
     Emergency,
     PeerUnavailable,
     Watchdog,
+    CaptureDeactivated,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -280,6 +283,12 @@ impl InputRouter {
                 }
             },
             CaptureEvent::Motion { x, y, dx, dy } => self.motion(now, x, y, dx, dy),
+            CaptureEvent::Deactivated => {
+                if matches!(self.target, Target::Remote { .. }) {
+                    self.return_local(ReturnReason::CaptureDeactivated);
+                }
+                Decision::Pass
+            }
         }
     }
 

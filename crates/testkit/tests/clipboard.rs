@@ -118,3 +118,60 @@ async fn concealed_copies_and_stale_offers_are_not_shared() {
         "A's clipboard changed since the offer: the old image is gone"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_clipboard_transfers_lazily_on_paste() {
+    let dir = std::env::temp_dir().join(format!("bridge-clipfiles-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let src_dir = dir.join("src");
+    let stage_a = dir.join("stage_a");
+    let stage_b = dir.join("stage_b");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let sample = src_dir.join("clip.txt");
+    std::fs::write(&sample, b"copied-file-body").unwrap();
+
+    let net = Network::new(302);
+    let (ma, mb) = (MockPlatform::new(), MockPlatform::new());
+    let mut specs = mutually_trusting(&net, 2).unwrap().into_iter();
+    let a = specs.next().unwrap().start("desk", {
+        let clip = ma.clipboard.clone();
+        let st = stage_a.clone();
+        move |b| {
+            let post = b.local_sender(FeatureId::CLIPBOARD).into_post();
+            let cfg = ClipboardConfig {
+                staging_dir: st,
+                ..ClipboardConfig::default()
+            };
+            b.feature(ClipboardFeature::new(clip, cfg, post).unwrap())
+                .unwrap()
+        }
+    });
+    let b = specs.next().unwrap().start("laptop", {
+        let clip = mb.clipboard.clone();
+        let st = stage_b.clone();
+        move |b| {
+            let post = b.local_sender(FeatureId::CLIPBOARD).into_post();
+            let cfg = ClipboardConfig {
+                staging_dir: st,
+                ..ClipboardConfig::default()
+            };
+            b.feature(ClipboardFeature::new(clip, cfg, post).unwrap())
+                .unwrap()
+        }
+    });
+    a.handle.dial(b.addr, b.id);
+    assert!(a.handle.wait_connected(b.id, true, WAIT).await);
+    assert!(b.handle.wait_connected(a.id, true, WAIT).await);
+
+    let encoded_paths = bridge_platform::clipfmt::encode_path_lines(std::slice::from_ref(&sample));
+    ma.clipboard
+        .copy(&[(ClipFormat::FILES, &encoded_paths)], false);
+    assert!(mb.clipboard.wait_announced(WAIT, ClipFormat::FILES).await);
+
+    let pasted = paste(&mb.clipboard, ClipFormat::FILES).await.unwrap();
+    let got_paths = bridge_platform::clipfmt::decode_path_lines(&pasted);
+    assert_eq!(got_paths.len(), 1);
+    assert_eq!(std::fs::read(&got_paths[0]).unwrap(), b"copied-file-body");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

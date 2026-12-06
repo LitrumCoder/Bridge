@@ -19,6 +19,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
+use crate::clipfmt::{decode_path_lines, decode_uri_list, encode_path_lines, encode_uri_list};
 use crate::{ClipChange, ClipFormat, Clipboard, ClipboardProvider, ClipboardSink, PlatformError};
 
 /// Largest selection we read from another client.
@@ -38,6 +39,7 @@ struct Atoms {
     rtf: Atom,
     app_rtf: Atom,
     png: Atom,
+    uri_list: Atom,
     incr: Atom,
     kde_password: Atom,
     transfer: Atom,
@@ -61,6 +63,7 @@ impl Atoms {
             rtf: a("text/rtf")?,
             app_rtf: a("application/rtf")?,
             png: a("image/png")?,
+            uri_list: a("text/uri-list")?,
             incr: a("INCR")?,
             kde_password: a("x-kde-passwordManagerHint")?,
             transfer: a("BRIDGE_CLIPBOARD")?,
@@ -74,6 +77,7 @@ impl Atoms {
             ClipFormat::HTML => vec![self.html],
             ClipFormat::RTF => vec![self.rtf, self.app_rtf],
             ClipFormat::PNG => vec![self.png],
+            ClipFormat::FILES => vec![self.uri_list],
             _ => Vec::new(),
         }
     }
@@ -84,6 +88,7 @@ impl Atoms {
             ClipFormat::HTML,
             ClipFormat::RTF,
             ClipFormat::PNG,
+            ClipFormat::FILES,
         ]
         .into_iter()
         .find(|f| self.targets_of(*f).contains(&target))
@@ -388,7 +393,14 @@ fn serve(
     let data = a
         .format_of(req.target)
         .filter(|f| formats.contains(f))
-        .and_then(|f| provider.render(f));
+        .and_then(|f| {
+            let raw = provider.render(f)?;
+            if f == ClipFormat::FILES {
+                Some(encode_uri_list(&decode_path_lines(&raw)))
+            } else {
+                Some(raw)
+            }
+        });
     let Some(data) = data else {
         notify(shared, req, NONE);
         return;
@@ -508,6 +520,8 @@ impl Clipboard for X11Clipboard {
         Ok(data.map(|d| {
             if format == ClipFormat::HTML {
                 decode_html(&d)
+            } else if format == ClipFormat::FILES {
+                encode_path_lines(&decode_uri_list(&d))
             } else {
                 d
             }

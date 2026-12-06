@@ -15,7 +15,7 @@ pub use clipboard::WinClipboard;
 pub use dnd::{WinDragSource, WinDropTarget};
 pub use inject::WinInjector;
 pub use midi::WinMidi;
-pub(crate) use network::current_network;
+pub(crate) use network::{current_network, peer_mac_for_ip};
 pub use screens::WinScreens;
 
 use crate::{Platform, PlatformError};

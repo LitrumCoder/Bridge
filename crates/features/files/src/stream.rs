@@ -141,6 +141,7 @@ pub(crate) struct Expect {
     pub offset: u64,
     pub size: u64,
     pub progress: Arc<AtomicU64>,
+    pub want_gen: u64,
 }
 
 /// Writes the stream's bytes into the partial file of `expect.dest`, starting at

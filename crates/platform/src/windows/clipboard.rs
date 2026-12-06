@@ -18,14 +18,19 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
     MSG, PostMessageW, PostQuitMessage, RegisterClassW, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE,
     WM_DESTROY, WM_DESTROYCLIPBOARD, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSW,
 };
 
-use crate::clipfmt::{crlf_to_lf, dib_to_png, from_cf_html, lf_to_crlf, png_to_dib, to_cf_html};
+use crate::clipfmt::{
+    crlf_to_lf, decode_path_lines, dib_to_png, encode_path_lines, from_cf_html, lf_to_crlf,
+    png_to_dib, to_cf_html,
+};
+use crate::windows::dnd::dropfiles_bytes;
 use crate::{ClipChange, ClipFormat, Clipboard, ClipboardProvider, ClipboardSink, PlatformError};
 
 const WM_ANNOUNCE: u32 = WM_APP + 1;
@@ -68,6 +73,7 @@ fn win_formats(f: ClipFormat) -> Vec<u32> {
         ClipFormat::HTML => vec![r.html],
         ClipFormat::RTF => vec![r.rtf],
         ClipFormat::PNG => vec![r.png, u32::from(CF_DIB)],
+        ClipFormat::FILES => vec![u32::from(CF_HDROP)],
         _ => Vec::new(),
     }
 }
@@ -79,6 +85,7 @@ fn wire_format(win: u32) -> Option<ClipFormat> {
         w if w == r.html => Some(ClipFormat::HTML),
         w if w == r.rtf => Some(ClipFormat::RTF),
         w if w == r.png || w == u32::from(CF_DIB) => Some(ClipFormat::PNG),
+        w if w == u32::from(CF_HDROP) => Some(ClipFormat::FILES),
         _ => None,
     }
 }
@@ -99,6 +106,7 @@ fn to_windows(win: u32, data: &[u8]) -> Option<Vec<u8>> {
         w if w == r.html => Some(to_cf_html(&String::from_utf8_lossy(data))),
         w if w == r.rtf || w == r.png => Some(data.to_vec()),
         w if w == u32::from(CF_DIB) => png_to_dib(data),
+        w if w == u32::from(CF_HDROP) => Some(dropfiles_bytes(&decode_path_lines(data))),
         _ => None,
     }
 }
@@ -193,6 +201,9 @@ fn report_change(own_hwnd: HWND) {
     }
     if win_formats(ClipFormat::PNG).into_iter().any(available) {
         fmts.push(ClipFormat::PNG);
+    }
+    if win_formats(ClipFormat::FILES).into_iter().any(available) {
+        fmts.push(ClipFormat::FILES);
     }
     let change = ClipChange {
         formats: fmts,
@@ -385,6 +396,27 @@ fn read_windows(format: ClipFormat) -> Option<Vec<u8>> {
             }
             dib_to_png(&get(u32::from(CF_DIB))?)
         }
+        ClipFormat::FILES => {
+            // SAFETY: clipboard is open and `CF_HDROP` handle holds a valid `DROPFILES` block.
+            let h = unsafe { GetClipboardData(u32::from(CF_HDROP)) };
+            if h.is_null() {
+                return None;
+            }
+            let hdrop = h as HDROP;
+            // SAFETY: querying valid `HDROP` handle while clipboard is open.
+            let paths: Vec<std::path::PathBuf> = unsafe {
+                let n = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+                (0..n)
+                    .map(|i| {
+                        let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0) as usize;
+                        let mut buf = vec![0u16; len + 1];
+                        DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+                        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+                    })
+                    .collect()
+            };
+            (!paths.is_empty()).then(|| encode_path_lines(&paths))
+        }
         _ => None,
     }
 }
@@ -472,6 +504,6 @@ mod tests {
         assert_eq!(units, "a\r\nб\0".encode_utf16().collect::<Vec<_>>());
         assert_eq!(wire_format(formats().png), Some(ClipFormat::PNG));
         assert_eq!(wire_format(u32::from(CF_DIB)), Some(ClipFormat::PNG));
-        assert_eq!(win_formats(ClipFormat::FILES), Vec::<u32>::new());
+        assert_eq!(win_formats(ClipFormat::FILES), vec![u32::from(CF_HDROP)]);
     }
 }

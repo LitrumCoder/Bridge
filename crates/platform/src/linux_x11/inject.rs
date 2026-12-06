@@ -225,11 +225,7 @@ impl InputInjector for X11Injector {
     }
 
     fn set_layout(&self, tag: &LayoutTag) -> Result<(), PlatformError> {
-        // TODO(M4b+): switch the XKB group that matches `tag.lang`.
-        Err(PlatformError::Unsupported(format!(
-            "layout switching on X11 ({})",
-            tag.lang
-        )))
+        super::xkb::select_layout(&self.conn, tag)
     }
 
     fn set_locks(&self, locks: LockState) -> Result<(), PlatformError> {

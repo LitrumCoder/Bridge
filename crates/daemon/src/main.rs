@@ -253,6 +253,7 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
         let (link, incoming) = builder.bulk();
         let mut fcfg = FilesConfig::new(PathBuf::from(&settings.download_dir));
         fcfg.staging_dir = data_dir.join("staging");
+        fcfg.state_dir = Some(data_dir.join("transfers"));
         fcfg.confirm_incoming = settings.confirm_incoming_files;
         let (mut feature, handle) = FilesFeature::new(fcfg, link, incoming, post);
         let ui_events = services.events.clone();
@@ -370,7 +371,11 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
         match bridge_platform::native_clipboard() {
             Ok(clipboard) => {
                 let post = builder.local_sender(FeatureId::CLIPBOARD).into_post();
-                match ClipboardFeature::new(clipboard, ClipboardConfig::default(), post) {
+                let ccfg = ClipboardConfig {
+                    staging_dir: data_dir.join("staging").join("clipboard"),
+                    ..ClipboardConfig::default()
+                };
+                match ClipboardFeature::new(clipboard, ccfg, post) {
                     Ok(f) => {
                         caps.clipboard = true;
                         builder = builder.feature(f).map_err(|e| e.to_string())?;

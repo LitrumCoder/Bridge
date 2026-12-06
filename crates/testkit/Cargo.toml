@@ -37,5 +37,9 @@ harness = false
 name = "midi_latency"
 harness = false
 
+[[bench]]
+name = "file_transfer"
+harness = false
+
 [lints]
 workspace = true

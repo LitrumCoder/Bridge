@@ -312,10 +312,10 @@ pub(crate) async fn run(
             }
             Some(d) = deactivated.next() => {
                 // The compositor took input back (e.g. the user pressed its escape key).
-                // TODO(M4c+): tell the router the pointer is local again.
                 debug!(id = ?d.activation_id(), "input capture deactivated");
                 c.active = None;
                 c.pressed.clear();
+                c.shared.decide(CaptureEvent::Deactivated);
             }
             Some(_) = zones_changed.next() => {
                 if let Err(e) = c.arm().await {
@@ -323,7 +323,10 @@ pub(crate) async fn run(
                 }
             }
             Some(_) = disabled.next() => {
-                c.active = None;
+                if c.active.take().is_some() {
+                    c.pressed.clear();
+                    c.shared.decide(CaptureEvent::Deactivated);
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if let Err(e) = c.arm().await {
                     warn!("input capture was disabled and cannot be re-enabled: {e}");

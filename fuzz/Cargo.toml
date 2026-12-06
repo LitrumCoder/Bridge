@@ -35,3 +35,31 @@ path = "fuzz_targets/datagram.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "clipboard_payload"
+path = "fuzz_targets/clipboard_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "files_payload"
+path = "fuzz_targets/files_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "midi_payload"
+path = "fuzz_targets/midi_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input_payload"
+path = "fuzz_targets/input_payload.rs"
+test = false
+doc = false
+bench = false

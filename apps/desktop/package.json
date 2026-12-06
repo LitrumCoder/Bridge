@@ -9,7 +9,8 @@
     "build:mock": "vite build --mode mock --outDir dist-mock",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "check:licenses": "node scripts/check-licenses.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

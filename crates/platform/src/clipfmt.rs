@@ -198,6 +198,226 @@ pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     rgba_to_png(w, ah, &rgba)
 }
 
+const CLIP_FILES_MAGIC: &[u8; 4] = b"BFL1";
+const MAX_CLIP_FILE_ENTRIES: usize = 1024;
+
+/// Serializes OS clipboard path lists (`\n`-separated local paths) cleanly across platforms.
+pub fn encode_path_lines(paths: &[std::path::PathBuf]) -> Vec<u8> {
+    let joined: String = paths
+        .iter()
+        .filter_map(|p| p.to_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    joined.into_bytes()
+}
+
+/// Parses a `\n`-separated list of local file paths exchanged with `ClipFormat::FILES`.
+pub fn decode_path_lines(bytes: &[u8]) -> Vec<std::path::PathBuf> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+/// Encodes local paths into `text/uri-list` (`file://...` lines separated by `\r\n`).
+pub fn encode_uri_list(paths: &[std::path::PathBuf]) -> Vec<u8> {
+    let mut out = String::new();
+    for p in paths {
+        let Some(s) = p.to_str() else { continue };
+        out.push_str("file://");
+        for b in s.as_bytes() {
+            let ok = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
+            if ok {
+                out.push(char::from(*b));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
+/// Decodes a `text/uri-list` (`file://...`) into local file paths, ignoring comments and non-file URIs.
+pub fn decode_uri_list(bytes: &[u8]) -> Vec<std::path::PathBuf> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let rest = line
+            .strip_prefix("file://localhost")
+            .or_else(|| line.strip_prefix("file://"));
+        let Some(encoded) = rest else { continue };
+        let mut raw_bytes = Vec::with_capacity(encoded.len());
+        let bytes = encoded.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                raw_bytes.push(val);
+                i += 3;
+                continue;
+            }
+            raw_bytes.push(bytes[i]);
+            i += 1;
+        }
+        if let Ok(path_str) = String::from_utf8(raw_bytes)
+            && !path_str.is_empty()
+        {
+            out.push(std::path::PathBuf::from(path_str));
+        }
+    }
+    out
+}
+
+fn collect_clip_entries(
+    path: &std::path::Path,
+    rel: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, std::path::PathBuf, u64)>,
+    total: &mut usize,
+    max_bytes: usize,
+) -> Option<()> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return Some(());
+    }
+    if meta.is_file() {
+        if out.len() >= MAX_CLIP_FILE_ENTRIES {
+            return None;
+        }
+        let len = usize::try_from(meta.len()).ok()?;
+        *total = total.checked_add(len)?;
+        if *total > max_bytes {
+            return None;
+        }
+        out.push((rel.clone(), path.to_path_buf(), meta.len()));
+        return Some(());
+    }
+    if meta.is_dir() {
+        let mut children: Vec<_> = std::fs::read_dir(path)
+            .ok()?
+            .filter_map(Result::ok)
+            .collect();
+        children.sort_by_key(|e| e.file_name());
+        for entry in children {
+            let name = entry.file_name().to_str()?.to_owned();
+            if !bridge_protocol::files::is_safe_component(&name) {
+                return None;
+            }
+            rel.push(name);
+            collect_clip_entries(&entry.path(), rel, out, total, max_bytes)?;
+            rel.pop();
+        }
+    }
+    Some(())
+}
+
+/// Packs one or more local files/directories into a bounded binary archive (`BFL1`) for
+/// `ClipFormat::FILES` transport.
+pub fn encode_clip_files(paths: &[std::path::PathBuf], max_bytes: usize) -> Option<Vec<u8>> {
+    let mut entries = Vec::new();
+    let mut total_payload = 0usize;
+    for root in paths {
+        let name = root.file_name()?.to_str()?.to_owned();
+        if !bridge_protocol::files::is_safe_component(&name) {
+            return None;
+        }
+        let mut rel = vec![name];
+        collect_clip_entries(root, &mut rel, &mut entries, &mut total_payload, max_bytes)?;
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(8 + total_payload);
+    out.extend_from_slice(CLIP_FILES_MAGIC);
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (rel, disk_path, size) in entries {
+        let segs = u16::try_from(rel.len()).ok()?;
+        out.extend_from_slice(&segs.to_le_bytes());
+        for seg in rel {
+            let sb = seg.as_bytes();
+            let slen = u16::try_from(sb.len()).ok()?;
+            out.extend_from_slice(&slen.to_le_bytes());
+            out.extend_from_slice(sb);
+        }
+        let data = std::fs::read(&disk_path).ok()?;
+        if data.len() as u64 != size
+            || out.len().checked_add(8 + data.len())? > max_bytes.saturating_add(65536)
+        {
+            return None;
+        }
+        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&data);
+    }
+    Some(out)
+}
+
+/// Extracts a `ClipFormat::FILES` (`BFL1`) archive into `dir` after validating every path
+/// component, returning the extracted top-level root paths inside `dir`.
+pub fn decode_clip_files_to_dir(
+    data: &[u8],
+    dir: &std::path::Path,
+) -> Option<Vec<std::path::PathBuf>> {
+    if data.len() < 8 || &data[..4] != CLIP_FILES_MAGIC {
+        return None;
+    }
+    let count = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
+    if count == 0 || count > MAX_CLIP_FILE_ENTRIES {
+        return None;
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let mut pos = 8usize;
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for _ in 0..count {
+        let segs = u16::from_le_bytes(data.get(pos..pos + 2)?.try_into().ok()?) as usize;
+        pos += 2;
+        if segs == 0 || segs > 64 {
+            return None;
+        }
+        let mut dest = dir.to_path_buf();
+        let mut first_root = None;
+        for s_idx in 0..segs {
+            let slen = u16::from_le_bytes(data.get(pos..pos + 2)?.try_into().ok()?) as usize;
+            pos += 2;
+            let seg = std::str::from_utf8(data.get(pos..pos + slen)?).ok()?;
+            pos += slen;
+            if !bridge_protocol::files::is_safe_component(seg) {
+                return None;
+            }
+            dest.push(seg);
+            if s_idx == 0 {
+                first_root = Some(dir.join(seg));
+            }
+        }
+        if !dest.starts_with(dir) {
+            return None;
+        }
+        let flen = u64::from_le_bytes(data.get(pos..pos + 8)?.try_into().ok()?) as usize;
+        pos += 8;
+        let payload = data.get(pos..pos + flen)?;
+        pos += flen;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).ok()?;
+        }
+        std::fs::write(&dest, payload).ok()?;
+        if let Some(root) = first_root
+            && !roots.contains(&root)
+        {
+            roots.push(root);
+        }
+    }
+    (pos == data.len()).then_some(roots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +492,57 @@ mod tests {
         assert_eq!(png_dimensions(b"not a png at all, really"), None);
         assert_eq!(dib_to_png(&[0; 10]), None);
         assert_eq!(rgba_to_png(2, 2, &[0; 3]), None);
+    }
+
+    #[test]
+    fn uri_list_and_path_lines_round_trip() {
+        let paths = vec![
+            std::path::PathBuf::from("/tmp/hello world.txt"),
+            std::path::PathBuf::from("/tmp/отчёт 100%.pdf"),
+        ];
+        let uris = encode_uri_list(&paths);
+        assert_eq!(decode_uri_list(&uris), paths);
+        let lines = encode_path_lines(&paths);
+        assert_eq!(decode_path_lines(&lines), paths);
+    }
+
+    #[test]
+    fn clip_files_round_trip_and_limits() {
+        let base = std::env::temp_dir().join(format!("bridge-clipfiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(src.join("folder")).unwrap();
+        std::fs::write(src.join("one.txt"), b"hello").unwrap();
+        std::fs::write(src.join("folder/two.bin"), b"world!").unwrap();
+
+        let packed = encode_clip_files(&[src.join("one.txt"), src.join("folder")], 1024).unwrap();
+        let extracted = decode_clip_files_to_dir(&packed, &dst).unwrap();
+        assert_eq!(extracted, vec![dst.join("one.txt"), dst.join("folder")]);
+        assert_eq!(std::fs::read(dst.join("one.txt")).unwrap(), b"hello");
+        assert_eq!(
+            std::fs::read(dst.join("folder/two.bin")).unwrap(),
+            b"world!"
+        );
+
+        assert_eq!(
+            encode_clip_files(&[src.join("one.txt"), src.join("folder")], 8),
+            None,
+            "byte limit enforced"
+        );
+        assert_eq!(decode_clip_files_to_dir(b"bad!", &dst), None);
+
+        // Traversal component must be refused.
+        let mut malicious = Vec::new();
+        malicious.extend_from_slice(CLIP_FILES_MAGIC);
+        malicious.extend_from_slice(&1u32.to_le_bytes());
+        malicious.extend_from_slice(&1u16.to_le_bytes());
+        malicious.extend_from_slice(&2u16.to_le_bytes());
+        malicious.extend_from_slice(b"..");
+        malicious.extend_from_slice(&1u64.to_le_bytes());
+        malicious.push(b'x');
+        assert_eq!(decode_clip_files_to_dir(&malicious, &dst), None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

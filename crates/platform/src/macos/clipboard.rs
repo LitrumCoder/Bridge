@@ -11,11 +11,12 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType,
-    NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString,
-    NSPasteboardWriting,
+    NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF,
+    NSPasteboardTypeString, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData};
+use objc2_foundation::{NSArray, NSData, NSURL};
 
+use crate::clipfmt::{decode_path_lines, encode_path_lines, encode_uri_list};
 use crate::{ClipChange, ClipFormat, Clipboard, ClipboardProvider, ClipboardSink, PlatformError};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -35,6 +36,7 @@ fn ns_type_for(fmt: ClipFormat) -> Option<&'static NSPasteboardType> {
             ClipFormat::HTML => Some(NSPasteboardTypeHTML),
             ClipFormat::RTF => Some(NSPasteboardTypeRTF),
             ClipFormat::PNG => Some(NSPasteboardTypePNG),
+            ClipFormat::FILES => Some(NSPasteboardTypeFileURL),
             _ => None,
         }
     }
@@ -51,6 +53,7 @@ fn fmt_for_uti(uti: &str) -> Option<ClipFormat> {
         "public.html" | "NSHTMLPboardType" => Some(ClipFormat::HTML),
         "public.rtf" | "NSRTFPboardType" => Some(ClipFormat::RTF),
         "public.png" => Some(ClipFormat::PNG),
+        "public.file-url" | "NSFilenamesPboardType" => Some(ClipFormat::FILES),
         _ => None,
     }
 }
@@ -100,7 +103,17 @@ define_class!(
             let Some(bytes) = self.ivars().provider.render(fmt) else {
                 return;
             };
-            let data = NSData::with_bytes(&bytes);
+            let payload = if fmt == ClipFormat::FILES {
+                let paths = decode_path_lines(&bytes);
+                let Some(first) = paths.first() else {
+                    return;
+                };
+                let uri = encode_uri_list(std::slice::from_ref(first));
+                uri.strip_suffix(b"\r\n").unwrap_or(&uri).to_vec()
+            } else {
+                bytes
+            };
+            let data = NSData::with_bytes(&payload);
             item.setData_forType(&data, r#type);
         }
     }
@@ -224,15 +237,37 @@ impl Clipboard for MacClipboard {
         let Some(ty) = ns_type_for(format) else {
             return Ok(None);
         };
-        let Some(data) = pb.dataForType(ty) else {
-            return Ok(None);
-        };
-        let bytes = data.to_vec();
-        if format == ClipFormat::TEXT {
-            let s = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-            return Ok(Some(s.into_bytes()));
+        match format {
+            ClipFormat::FILES => {
+                let paths = pb
+                    .pasteboardItems()
+                    .map(|items| {
+                        let mut out = Vec::new();
+                        for item in items.iter() {
+                            if let Some(url_str) = item.stringForType(ty)
+                                && let Some(url) = NSURL::URLWithString(&url_str)
+                                && let Some(path) = url.path()
+                            {
+                                out.push(std::path::PathBuf::from(path.to_string()));
+                            }
+                        }
+                        out
+                    })
+                    .unwrap_or_default();
+                Ok((!paths.is_empty()).then(|| encode_path_lines(&paths)))
+            }
+            _ => {
+                let Some(data) = pb.dataForType(ty) else {
+                    return Ok(None);
+                };
+                let bytes = data.to_vec();
+                if format == ClipFormat::TEXT {
+                    let s = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+                    return Ok(Some(s.into_bytes()));
+                }
+                Ok(Some(bytes))
+            }
         }
-        Ok(Some(bytes))
     }
 
     fn announce(

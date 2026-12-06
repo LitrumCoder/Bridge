@@ -23,3 +23,10 @@ max_ns = 500000
 id = "midi/note_instrument_to_daw_loopback"
 statistic = "median"
 max_ns = 5000000
+
+# 4 MiB file transfer over 127.0.0.1 QUIC bulk connection + BLAKE3 verify.
+# Reference: 29.7 ms median on the development machine (2026-12-07).
+[[bench]]
+id = "files/transfer_4mb_loopback"
+statistic = "median"
+max_ns = 100000000

@@ -125,3 +125,8 @@ pub(crate) fn current_network() -> Option<NetworkInfo> {
         prefix_len,
     })
 }
+
+pub(crate) fn peer_mac_for_ip(ip: Ipv4Addr) -> Option<[u8; 6]> {
+    sysctl_route(libc::NET_RT_FLAGS, libc::RTF_LLINFO)
+        .and_then(|arp| parse_bsd_arp(&arp, ip, BSD_RT_MSGHDR_LEN))
+}

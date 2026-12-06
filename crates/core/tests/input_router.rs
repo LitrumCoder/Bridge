@@ -731,3 +731,30 @@ fn switch_to_and_set_hotkeys_control_target() {
     assert_eq!(r.on_event(t, key(HidUsage::Q, true)), Decision::Swallow);
     assert!(r.is_locked());
 }
+
+#[test]
+fn wayland_deactivated_returns_control_home_and_releases_keys() {
+    let mut r = router();
+    let t = Micros(1);
+    let _ = cross_to_b(&mut r, t);
+    r.on_event(t, key(HidUsage::A, true));
+    let _ = drain(&mut r, t);
+    assert_eq!(r.current_peer(), Some(B));
+
+    assert_eq!(r.on_event(t, CaptureEvent::Deactivated), Decision::Pass);
+    assert_eq!(r.current_peer(), None);
+    let acts = drain(&mut r, t);
+    assert!(acts.iter().any(|a| matches!(a, RouterAction::Grab(false))));
+    assert!(acts.iter().any(|a| matches!(
+        a,
+        RouterAction::Event(RouterEvent::Returned {
+            reason: ReturnReason::CaptureDeactivated
+        })
+    )));
+    let msgs = sent_to(&acts, B);
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, InputMessage::ReleaseAll(_)))
+    );
+    assert!(msgs.iter().any(|m| matches!(m, InputMessage::Leave(_))));
+}

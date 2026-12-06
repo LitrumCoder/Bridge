@@ -5,6 +5,7 @@ mod capture;
 mod clipboard;
 mod dnd;
 mod inject;
+mod xkb;
 
 use std::sync::Arc;
 
@@ -83,8 +84,7 @@ impl ScreenInfo for X11Screens {
     }
 
     fn layout_tag(&self) -> Option<LayoutTag> {
-        // TODO(M4b+): XKB group names for language sync on X11.
-        None
+        xkb::current_layout(&self.conn)
     }
 
     fn locks(&self) -> LockState {

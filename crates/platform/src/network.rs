@@ -307,6 +307,28 @@ pub fn current_network() -> Option<NetworkInfo> {
     }
 }
 
+/// Looks up the neighbour-table (ARP) MAC address for an IPv4 peer, if known.
+pub fn peer_mac_for_ip(ip: Ipv4Addr) -> Option<[u8; 6]> {
+    #[cfg(target_os = "linux")]
+    {
+        let arp = std::fs::read_to_string("/proc/net/arp").ok()?;
+        parse_proc_arp(&arp, ip)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::peer_mac_for_ip(ip)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::peer_mac_for_ip(ip)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = ip;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

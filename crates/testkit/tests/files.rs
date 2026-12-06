@@ -338,3 +338,76 @@ async fn incoming_transfers_wait_for_confirmation_when_enabled() {
     );
     assert!(!p.inbox.join("no.txt").exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transfer_resumes_across_daemon_restart() {
+    let net = Network::new(402);
+    net.set_default_link(LinkConfig {
+        bandwidth_bps: Some(20_000_000),
+        ..LinkConfig::default()
+    });
+    let mut specs = mutually_trusting(&net, 2).unwrap().into_iter();
+    let spec_a = specs.next().unwrap();
+    let spec_b = specs.next().unwrap();
+    let id_a = spec_a.identity.clone();
+    let trust_a = spec_a.trust.clone();
+
+    let state_a = scratch("restart-state-a");
+    let inbox = scratch("restart-inbox");
+    let src = scratch("restart-src");
+    let data = pattern(15_000_000, 9);
+    let src_file = src.join("restart.bin");
+    std::fs::write(&src_file, &data).unwrap();
+
+    let mut cfg_a = FilesConfig::new(scratch("restart-a-dl"));
+    cfg_a.state_dir = Some(state_a.clone());
+    let cfg_b = FilesConfig::new(inbox.clone());
+
+    let (a, fa) = start(spec_a, "desk", cfg_a);
+    let (b, fb) = start(spec_b, "laptop", cfg_b);
+    a.handle.dial(b.addr, b.id);
+    assert!(a.handle.wait_connected(b.id, true, WAIT).await);
+    assert!(b.handle.wait_connected(a.id, true, WAIT).await);
+
+    let id = fa.send(b.id, vec![src_file]).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while fb.get(id).is_none_or(|s| s.done_bytes < 2_000_000) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    a.handle.shutdown().await;
+    assert!(
+        b.handle.wait_connected(id_a.id(), false, WAIT).await,
+        "peer sees sender disconnect"
+    );
+    assert!(state_a.join("outgoing.tsv").exists());
+
+    let mut cfg_a2 = FilesConfig::new(scratch("restart-a-dl"));
+    cfg_a2.state_dir = Some(state_a.clone());
+    let spec_a2 = NodeSpec {
+        identity: id_a,
+        trust: trust_a,
+        socket: net.socket(),
+    };
+    let (a2, fa2) = start(spec_a2, "desk", cfg_a2);
+    assert!(fa2.get(id).is_some(), "reloaded outgoing transfer status");
+    a2.handle.dial(b.addr, b.id);
+    assert!(a2.handle.wait_connected(b.id, true, WAIT).await);
+    assert!(b.handle.wait_connected(a2.id, true, WAIT).await);
+
+    let got_a = fa2.wait(id, WAIT).await.unwrap();
+    let got_b = fb.wait(id, WAIT).await.unwrap();
+    assert_eq!(got_a.state, TransferState::Done);
+    assert_eq!(got_b.state, TransferState::Done);
+    assert!(
+        got_b.resumed_bytes >= 2_000_000,
+        "resumed from {} bytes",
+        got_b.resumed_bytes
+    );
+    assert_eq!(std::fs::read(inbox.join("restart.bin")).unwrap(), data);
+    assert!(leftovers(&inbox).is_empty());
+    assert!(!state_a.join("outgoing.tsv").exists());
+}

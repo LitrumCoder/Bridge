@@ -1,6 +1,6 @@
 # ADR-0008. Перетаскивание файлов между устройствами
 
-Статус: Принято (веха 6b: Windows, X11; macOS-final: `NSDraggingDestination` + `NSFilePromiseProvider`; виртуальные файлы Windows — позже)
+Статус: Принято (веха 6b: Windows, X11; macOS-final: `NSDraggingDestination` + `NSFilePromiseProvider`; Stage-4: виртуальные файлы Windows `CFSTR_FILEDESCRIPTORW`/`CFSTR_FILECONTENTS` `IStream`)
 
 ## Контекст
 
@@ -52,9 +52,9 @@
     50 мс), чтобы клики у самого края доходили до приложений. При `hold` поверх всего открывается окно на весь
     рабочий стол.
   - Приёмник: поток STA, ожидание нажатия кнопки (до 2 с — нажатие и `DragOffer` идут разными потоками),
-    `DoDragDrop` с `IDataObject`, который отдаёт только `CF_HDROP`.
-  - **Виртуальные файлы** (`FILEDESCRIPTORW`/`FILECONTENTS`) не сделаны (`TODO(M6b+)`). Сброс любых размеров
-    ждёт полной передачи. Оверлей прогресса — веха 9.
+    `DoDragDrop` с `IDataObject`, отдающим `CFSTR_FILEDESCRIPTORW` + `CFSTR_FILECONTENTS` (`IStream` читает
+    staging и дожидается недошедших байт) и `CF_HDROP` (только при суммарном размере ≤ 2 ГБ). Оверлей
+    прогресса реализован в десктоп-UI (веха 9).
 - **X11** (`linux_x11/dnd.rs`).
   - Источник — XDND-цель: input-only полосы с `XdndAware`, которые отображаются при зажатой кнопке 1. Они
     читают `text/uri-list`, отвечают на `XdndStatus` и отказывают в `XdndDrop`.

@@ -7,6 +7,7 @@
 //! tokio tasks; only events come back to this state machine on the node thread.
 
 mod fsops;
+mod persist;
 mod stream;
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,7 @@ use tracing::{debug, info, warn};
 
 pub use fsops::Conflict;
 use fsops::{Walked, destinations, discard_partial, finish, resume_offset, walk};
+use persist::PersistedOut;
 use stream::{Expect, SendOutcome, read_header, receive_file, send_file};
 
 #[derive(Clone, Debug)]
@@ -48,6 +50,8 @@ pub struct FilesConfig {
     pub staging_dir: PathBuf,
     /// Ask the user before accepting non-drag incoming transfers.
     pub confirm_incoming: bool,
+    /// Optional directory where active outgoing transfers are saved across restarts.
+    pub state_dir: Option<PathBuf>,
 }
 
 impl FilesConfig {
@@ -60,6 +64,7 @@ impl FilesConfig {
             stall: Duration::from_secs(30),
             staging_dir: std::env::temp_dir().join("bridge-staging"),
             confirm_incoming: false,
+            state_dir: None,
         }
     }
 }
@@ -202,6 +207,7 @@ enum Local {
     },
     Walked {
         peer: PeerId,
+        paths: Vec<PathBuf>,
         result: Result<Walked, String>,
         reply: oneshot::Sender<Result<TransferId, String>>,
     },
@@ -230,6 +236,7 @@ enum Local {
     RecvDone {
         transfer: TransferId,
         item: u32,
+        want_gen: u64,
         result: Result<[u8; 32], String>,
     },
 }
@@ -240,6 +247,9 @@ struct Out {
     peer: PeerId,
     items: Vec<Item>,
     sources: Vec<Option<PathBuf>>,
+    root_paths: Vec<PathBuf>,
+    persist: bool,
+    offered: bool,
     tasks: HashMap<u32, AbortHandle>,
     progress: Arc<AtomicU64>,
 }
@@ -251,6 +261,7 @@ struct ItemProgress {
     local: Option<[u8; 32]>,
     remote: Option<ItemDone>,
     retries: u8,
+    want_gen: u64,
 }
 
 struct In {
@@ -314,16 +325,78 @@ impl FilesFeature {
                             s.stop(1);
                             return;
                         };
+                        let want_gen = expect.want_gen;
                         let result = receive_file(&mut *s, &expect).await;
                         p(Box::new(Local::RecvDone {
                             transfer: h.transfer,
                             item: h.item,
+                            want_gen,
                             result,
                         }));
                     });
                 }
             })
             .abort_handle();
+        let mut outgoing = HashMap::new();
+        if let Some(state_dir) = &config.state_dir {
+            let persisted = persist::load(state_dir);
+            let mut pruned = false;
+            for entry in persisted {
+                let Ok(walked) = walk(&entry.root_paths) else {
+                    pruned = true;
+                    continue;
+                };
+                if walked.items.is_empty() {
+                    pruned = true;
+                    continue;
+                }
+                let bytes: u64 = walked.items.iter().map(|i| i.size).sum();
+                let progress = Arc::new(AtomicU64::new(0));
+                let initial = TransferStatus {
+                    id: entry.id,
+                    peer: entry.peer,
+                    direction: Direction::Outgoing,
+                    items: walked.items.len() as u32,
+                    bytes,
+                    done_bytes: 0,
+                    state: TransferState::Running,
+                    resumed_bytes: 0,
+                    names: top_names(&walked.items),
+                    saved_paths: Vec::new(),
+                };
+                status
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(entry.id, (initial, progress.clone()));
+                outgoing.insert(
+                    entry.id,
+                    Out {
+                        peer: entry.peer,
+                        items: walked.items,
+                        sources: walked.sources,
+                        root_paths: entry.root_paths,
+                        persist: true,
+                        offered: false,
+                        tasks: HashMap::new(),
+                        progress,
+                    },
+                );
+            }
+            if pruned {
+                let kept: Vec<PersistedOut> = outgoing
+                    .iter()
+                    .filter(|(_, o)| o.persist)
+                    .map(|(&id, o)| PersistedOut {
+                        id,
+                        peer: o.peer,
+                        root_paths: o.root_paths.clone(),
+                    })
+                    .collect();
+                if let Err(e) = persist::save(state_dir, &kept) {
+                    warn!("cannot rewrite outgoing transfers state: {e}");
+                }
+            }
+        }
         let handle = FilesHandle {
             post: post.clone(),
             status: status.clone(),
@@ -336,7 +409,7 @@ impl FilesFeature {
                 rt,
                 status,
                 expects,
-                outgoing: HashMap::new(),
+                outgoing,
                 incoming: HashMap::new(),
                 counter: 0,
                 drag: None,
@@ -429,11 +502,87 @@ impl FilesFeature {
         TransferId(id)
     }
 
+    fn persist_outgoing(&self) {
+        let Some(dir) = &self.config.state_dir else {
+            return;
+        };
+        let entries: Vec<PersistedOut> = self
+            .outgoing
+            .iter()
+            .filter(|(_, o)| o.persist)
+            .map(|(&id, o)| PersistedOut {
+                id,
+                peer: o.peer,
+                root_paths: o.root_paths.clone(),
+            })
+            .collect();
+        if let Err(e) = persist::save(dir, &entries) {
+            warn!("cannot save outgoing transfers state: {e}");
+        }
+    }
+
+    fn send_offer_and_items(
+        cx: &mut FeatureCx<'_>,
+        peer: PeerId,
+        id: TransferId,
+        items: &[Item],
+        drag: bool,
+    ) {
+        let bytes: u64 = items.iter().map(|i| i.size).sum();
+        let total = items.len() as u32;
+        let offer = Offer {
+            transfer: id,
+            items: total,
+            bytes,
+        };
+        let msg = if drag {
+            DragOffer { offer }.into()
+        } else {
+            offer.into()
+        };
+        Self::send(cx, peer, msg);
+        for (n, chunk) in items.chunks(ITEMS_PER_MESSAGE).enumerate() {
+            let Ok(chunk_items) = BoundedVec::try_from_vec(chunk.to_vec()) else {
+                continue;
+            };
+            let first = (n * ITEMS_PER_MESSAGE) as u32;
+            Self::send(
+                cx,
+                peer,
+                Items {
+                    transfer: id,
+                    first,
+                    items: chunk_items,
+                }
+                .into(),
+            );
+        }
+    }
+
+    fn reoffer_pending(&mut self, cx: &mut FeatureCx<'_>, peer: PeerId) {
+        if !cx.peer(&peer).is_some_and(|p| p.allows_us) {
+            return;
+        }
+        let ids: Vec<TransferId> = self
+            .outgoing
+            .iter()
+            .filter(|(_, o)| o.peer == peer && !o.offered)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(out) = self.outgoing.get_mut(&id) {
+                Self::send_offer_and_items(cx, peer, id, &out.items, false);
+                out.offered = true;
+            }
+        }
+    }
+
     fn start_send(
         &mut self,
         cx: &mut FeatureCx<'_>,
         peer: PeerId,
         walked: Walked,
+        root_paths: Option<Vec<PathBuf>>,
         drag: bool,
     ) -> Result<TransferId, String> {
         let allowed = cx.peer(&peer).is_some_and(|p| p.allows_us);
@@ -449,33 +598,7 @@ impl FilesFeature {
         let id = self.new_id(peer, &[]);
         let bytes: u64 = walked.items.iter().map(|i| i.size).sum();
         let total = walked.items.len() as u32;
-        let offer = Offer {
-            transfer: id,
-            items: total,
-            bytes,
-        };
-        let msg = if drag {
-            DragOffer { offer }.into()
-        } else {
-            offer.into()
-        };
-        Self::send(cx, peer, msg);
-        for (n, chunk) in walked.items.chunks(ITEMS_PER_MESSAGE).enumerate() {
-            let Ok(items) = BoundedVec::try_from_vec(chunk.to_vec()) else {
-                continue;
-            };
-            let first = (n * ITEMS_PER_MESSAGE) as u32;
-            Self::send(
-                cx,
-                peer,
-                Items {
-                    transfer: id,
-                    first,
-                    items,
-                }
-                .into(),
-            );
-        }
+        Self::send_offer_and_items(cx, peer, id, &walked.items, drag);
         let progress = Arc::new(AtomicU64::new(0));
         let initial = TransferStatus {
             id,
@@ -494,16 +617,23 @@ impl FilesFeature {
             .unwrap_or_else(|p| p.into_inner())
             .insert(id, (initial.clone(), progress.clone()));
         self.emit(FilesEvent::Updated(initial));
+        let persist = !drag && root_paths.as_ref().is_some_and(|p| !p.is_empty());
         self.outgoing.insert(
             id,
             Out {
                 peer,
                 items: walked.items,
                 sources: walked.sources,
+                root_paths: root_paths.unwrap_or_default(),
+                persist,
+                offered: true,
                 tasks: HashMap::new(),
                 progress,
             },
         );
+        if persist {
+            self.persist_outgoing();
+        }
         info!(%id, %peer, total, bytes, "sending files");
         Ok(id)
     }
@@ -688,6 +818,9 @@ impl FilesFeature {
         else {
             return;
         };
+        if t.items.len() == t.total as usize || (m.first as usize) < t.items.len() {
+            return;
+        }
         if m.first as usize != t.items.len() || t.items.len() + m.items.len() > t.total as usize {
             self.decline(cx, m.transfer, DeclineReason::BadItems);
             return;
@@ -772,6 +905,7 @@ impl FilesFeature {
                     d.clone().map(|path| DropItem {
                         path,
                         is_dir: i.kind == ItemKind::Dir,
+                        size: i.size,
                     })
                 })
                 .collect();
@@ -842,6 +976,8 @@ impl FilesFeature {
         let st = &mut t.state[i];
         st.local = None;
         st.wanted_at = Some(cx.now());
+        st.want_gen += 1;
+        let want_gen = st.want_gen;
         t.inflight.insert(item);
         self.expects
             .lock()
@@ -853,6 +989,7 @@ impl FilesFeature {
                     offset,
                     size: it.size,
                     progress: t.progress.clone(),
+                    want_gen,
                 },
             );
         Self::send(
@@ -953,6 +1090,7 @@ impl FilesFeature {
         cx: &mut FeatureCx<'_>,
         transfer: TransferId,
         item: u32,
+        want_gen: u64,
         result: Result<[u8; 32], String>,
     ) {
         let Some(t) = self.incoming.get_mut(&transfer) else {
@@ -961,6 +1099,9 @@ impl FilesFeature {
         let Some(st) = t.state.get_mut(item as usize) else {
             return;
         };
+        if st.want_gen != want_gen {
+            return;
+        }
         match result {
             Ok(hash) => {
                 st.local = Some(hash);
@@ -1067,6 +1208,9 @@ impl FilesFeature {
         let out = self.outgoing.remove(&transfer)?;
         for t in out.tasks.values() {
             t.abort();
+        }
+        if out.persist {
+            self.persist_outgoing();
         }
         Some(out.peer)
     }
@@ -1218,20 +1362,31 @@ impl Feature for FilesFeature {
     }
 
     fn on_peer_up(&mut self, cx: &mut FeatureCx<'_>, peer: PeerId, _version: u16) {
+        self.reoffer_pending(cx, peer);
         // Resume what was interrupted: each in-flight file from where it stopped.
-        let resume: Vec<(TransferId, u32)> = self
-            .incoming
-            .iter()
-            .filter(|(_, t)| t.peer == peer)
-            .flat_map(|(id, t)| t.inflight.iter().map(move |i| (*id, *i)))
-            .collect();
+        let mut resume = Vec::new();
+        for (id, t) in &mut self.incoming {
+            if t.peer == peer {
+                for &item in &t.inflight {
+                    if let Some(st) = t.state.get_mut(item as usize) {
+                        st.retries = 0;
+                    }
+                    resume.push((*id, item));
+                }
+            }
+        }
         for (transfer, item) in resume {
             self.want(cx, transfer, item);
         }
     }
 
+    fn on_peer_update(&mut self, cx: &mut FeatureCx<'_>, peer: PeerId) {
+        self.reoffer_pending(cx, peer);
+    }
+
     fn on_peer_down(&mut self, _cx: &mut FeatureCx<'_>, peer: PeerId, reason: PeerDownReason) {
         for out in self.outgoing.values_mut().filter(|o| o.peer == peer) {
+            out.offered = false;
             for (_, t) in out.tasks.drain() {
                 t.abort();
             }
@@ -1354,6 +1509,7 @@ impl Feature for FilesFeature {
                     let result = walk(&paths);
                     post(Box::new(Local::Walked {
                         peer,
+                        paths,
                         result,
                         reply,
                     }));
@@ -1361,10 +1517,11 @@ impl Feature for FilesFeature {
             }
             Local::Walked {
                 peer,
+                paths,
                 result,
                 reply,
             } => {
-                let r = result.and_then(|w| self.start_send(cx, peer, w, false));
+                let r = result.and_then(|w| self.start_send(cx, peer, w, Some(paths), false));
                 let _ = reply.send(r);
             }
             Local::Cancel(t) => self.cancel_local(cx, t),
@@ -1402,7 +1559,7 @@ impl Feature for FilesFeature {
             }
             Local::Cursor(CursorEvent::Entered(peer)) => {
                 if let Some(w) = self.pending_drag.take() {
-                    match self.start_send(cx, peer, w, true) {
+                    match self.start_send(cx, peer, w, None, true) {
                         Ok(id) => {
                             self.active_drag = Some(id);
                             if let Some(d) = &self.drag {
@@ -1448,8 +1605,9 @@ impl Feature for FilesFeature {
             Local::RecvDone {
                 transfer,
                 item,
+                want_gen,
                 result,
-            } => self.on_recv_done(cx, transfer, item, result),
+            } => self.on_recv_done(cx, transfer, item, want_gen, result),
         }
     }
 

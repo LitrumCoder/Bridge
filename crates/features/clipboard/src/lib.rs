@@ -6,12 +6,16 @@
 //! thread (never the node thread) until the chunks have arrived.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use bridge_core::{
     Feature, FeatureCx, FeatureError, FeatureInfo, LocalPost, PeerDownReason, PeerId,
+};
+use bridge_platform::clipfmt::{
+    decode_clip_files_to_dir, decode_path_lines, encode_clip_files, encode_path_lines,
 };
 use bridge_platform::{ClipChange, ClipFormat, Clipboard, ClipboardProvider, ClipboardSink};
 use bridge_protocol::clipboard::{
@@ -28,6 +32,8 @@ pub struct ClipboardConfig {
     pub max_format_bytes: u64,
     /// How long a paste may wait for the data.
     pub fetch_timeout: Duration,
+    /// Where copied files arriving via `ClipFormat::FILES` are unpacked on paste.
+    pub staging_dir: PathBuf,
 }
 
 impl Default for ClipboardConfig {
@@ -36,17 +42,18 @@ impl Default for ClipboardConfig {
             enabled: true,
             max_format_bytes: 64 * 1024 * 1024,
             fetch_timeout: Duration::from_secs(15),
+            staging_dir: std::env::temp_dir().join("bridge-clip-staging"),
         }
     }
 }
 
-/// Formats offered to peers. `FILES` needs virtual files in the OS clipboard, the same
-/// data object as drag and drop (TODO(M6b+)).
-const SHARED: [ClipFormat; 4] = [
+/// Formats offered to peers.
+const SHARED: [ClipFormat; 5] = [
     ClipFormat::TEXT,
     ClipFormat::HTML,
     ClipFormat::RTF,
     ClipFormat::PNG,
+    ClipFormat::FILES,
 ];
 
 fn is_text(f: ClipFormat) -> bool {
@@ -86,21 +93,29 @@ struct RemoteProvider {
     inline: HashMap<ClipFormat, Vec<u8>>,
     post: LocalPost,
     timeout: Duration,
+    staging_dir: PathBuf,
 }
 
 impl ClipboardProvider for RemoteProvider {
     fn render(&self, format: ClipFormat) -> Option<Vec<u8>> {
-        if let Some(d) = self.inline.get(&format) {
-            return Some(d.clone());
+        let raw = if let Some(d) = self.inline.get(&format) {
+            d.clone()
+        } else {
+            let (reply, rx) = std::sync::mpsc::channel();
+            (self.post)(Box::new(Local::Fetch {
+                peer: self.peer,
+                seq: self.seq,
+                format,
+                reply,
+            }));
+            rx.recv_timeout(self.timeout).ok().flatten()?
+        };
+        if format == ClipFormat::FILES {
+            let dir = self.staging_dir.join(format!("clip-{}", self.seq));
+            let roots = decode_clip_files_to_dir(&raw, &dir)?;
+            return Some(encode_path_lines(&roots));
         }
-        let (reply, rx) = std::sync::mpsc::channel();
-        (self.post)(Box::new(Local::Fetch {
-            peer: self.peer,
-            seq: self.seq,
-            format,
-            reply,
-        }));
-        rx.recv_timeout(self.timeout).ok().flatten()
+        Some(raw)
     }
 }
 
@@ -269,6 +284,7 @@ impl ClipboardFeature {
             inline,
             post: self.post.clone(),
             timeout: self.config.fetch_timeout,
+            staging_dir: self.config.staging_dir.clone(),
         };
         match self.clipboard.announce(&formats, Arc::new(provider)) {
             Ok(()) => self.remote = Some((peer, offer.seq)),
@@ -335,10 +351,17 @@ impl ClipboardFeature {
         let clipboard = self.clipboard.clone();
         let post = self.post.clone();
         let (seq, format) = (req.seq, req.format);
+        let max_bytes = usize::try_from(self.config.max_format_bytes).unwrap_or(usize::MAX);
         let spawned = std::thread::Builder::new()
             .name("bridge-clipboard-read".into())
             .spawn(move || {
-                let data = clipboard.read(format).ok().flatten();
+                let data = clipboard.read(format).ok().flatten().and_then(|raw| {
+                    if format == ClipFormat::FILES {
+                        encode_clip_files(&decode_path_lines(&raw), max_bytes)
+                    } else {
+                        Some(raw)
+                    }
+                });
                 post(Box::new(Local::ReadDone {
                     peer,
                     seq,

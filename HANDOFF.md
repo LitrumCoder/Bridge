@@ -38,15 +38,15 @@
 | 8 | `e5de7e2` | состояния Pause/Leave/Rejoin, `NetworkMonitor`, профили сетей с автовыходом/автовозвратом, тесты на 3 узлах |
 | 9 | `08d8b42` | Desktop UI (Tauri 2 + Svelte 5), трей, автозапуск, `Subscribe`, журнал, настройки, подтверждение файлов, MIDI-настройки, оверлеи, Wayland fallback, Vitest/Playwright/`tauri-driver` CI |
 | 10 | `5e4ff1d` | Android: `crates/ffi` (UniFFI 0.32.2), X11 `X11Injector::text`, `apps/android` (Compose, ForegroundService `connectedDevice`, QR, Share/SAF, буфер/Tile, тачпад+клавиатура), JUnit/Compose/FFI + Android CI |
-| macOS-final | (готово к коммиту) | `NSPasteboard` (lazy provider + concealed filter), `MacDragSource`/`MacDropTarget` (`NSDraggingDestination` + `NSFilePromiseProvider`), CoreMIDI (`midir` virtual ports), `sysctl`/`getifaddrs` `NetworkMonitor`, Carbon TIS раскладка, IOKit Caps Lock, цикл `NSApplication`, `macos_native.rs`, CI `macos-latest` |
+| macOS-final | `454b97e` | `NSPasteboard` (lazy provider + concealed filter), `MacDragSource`/`MacDropTarget` (`NSDraggingDestination` + `NSFilePromiseProvider`), CoreMIDI (`midir` virtual ports), `sysctl`/`getifaddrs` `NetworkMonitor`, Carbon TIS раскладка, IOKit Caps Lock, цикл `NSApplication`, `macos_native.rs`, CI `macos-latest` |
+| Stage-4 TODOs | (готово к коммиту) | Wayland `Deactivated`, X11 XKB раскладка, Windows EDID, виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS` `IStream`) + `ClipFormat::FILES` в буфере, Wayland буфер (`ext-data-control-v1`/`zwlr-data-control-v1`), персистентные передачи через перезапуск `bridged`, `mac_addrs`/`expires_at` в `trust.toml`, 4 доп. fuzz-цели, бенчмарк `file_transfer`, `apps/desktop/scripts/check-licenses.mjs`, `THIRD_PARTY_NOTICES.md` |
 
 Задержка ввода через QUIC на loopback: p50 72 мкс, p99 119 мкс. Покрытие protocol + core — 92,9%.
 Bulk с LEDBAT (горло 40 Мбит/с, очередь 1 МБ): p99 пинга 15,7 мс при базовых 13,1 мс; стандартный контроллер — 203 мс.
 
-## Следующее: TODO прошлых вех и веха 11
+## Следующее: веха 11
 
-- TODO прошлых вех — виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS`) и `FILES` буфера, буфер на чистом Wayland (`ext-data-control`), Wayland `Deactivated`, раскладка на X11, Windows EDID, персистентные передачи, `mac_addrs`/`expires_at`, доп. fuzz/bench, npm licenses / `THIRD_PARTY_NOTICES`;
-- 11 — выпуск этапа (актуализация README, финализация ADR, правило брандмауэра в установщике Windows, финальные проверки).
+- 11 — выпуск этапа (актуализация `README.md`, финализация ADR, `MANUAL_TESTS.md`, правило брандмауэра в установщике Windows, финальные проверки и релизный прогон).
 
 ## Окружение и подводные камни
 

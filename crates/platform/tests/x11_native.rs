@@ -253,6 +253,7 @@ fn xdnd_drag_session_reaches_the_edge_strips() {
             vec![DropItem {
                 path: staged.clone(),
                 is_dir: false,
+                size: 0,
             }],
             Arc::new(Ready),
             dropped.clone(),

@@ -19,7 +19,7 @@ pub use dnd::{MacDragSource, MacDropTarget};
 pub use inject::MacInjector;
 pub use main_thread::run_with_app_loop;
 pub use midi::MacMidi;
-pub(crate) use network::current_network;
+pub(crate) use network::{current_network, peer_mac_for_ip};
 
 use std::sync::Arc;
 
