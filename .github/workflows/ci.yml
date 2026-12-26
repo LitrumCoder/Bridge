@@ -189,7 +189,7 @@ jobs:
           cargo build --locked -p bridge-daemon
           cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
           cargo install tauri-driver --locked
-          BRIDGE_NO_AUTO_UPDATE=1 xvfb-run -a node apps/desktop/tests/tauri-e2e/run.mjs
+          BRIDGE_NO_AUTO_UPDATE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a node apps/desktop/tests/tauri-e2e/run.mjs
 
   android-build-and-unit:
     name: Android (FFI + Compose build + JUnit)

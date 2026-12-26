@@ -87,6 +87,8 @@ try {
       ...process.env,
       BRIDGE_IPC: ipcEndpoint,
       BRIDGE_NO_SPAWN: '1',
+      WEBKIT_DISABLE_DMABUF_RENDERER: process.env.WEBKIT_DISABLE_DMABUF_RENDERER ?? '1',
+      WEBKIT_DISABLE_COMPOSITING_MODE: process.env.WEBKIT_DISABLE_COMPOSITING_MODE ?? '1',
     },
   });
   await waitForDriver();
@@ -105,7 +107,7 @@ try {
 
   // Wait for Svelte app + Settings tab to render and fetch daemon status over real IPC.
   let settingsBtn;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
     try {
       settingsBtn = await wd('POST', `/session/${sessionId}/element`, {
         using: 'css selector',
@@ -116,7 +118,14 @@ try {
       await sleep(250);
     }
   }
-  assert.ok(settingsBtn, 'Settings navigation button found');
+  if (!settingsBtn) {
+    const diag = await wd('POST', `/session/${sessionId}/execute/sync`, {
+      script:
+        'return JSON.stringify({ href: location.href, readyState: document.readyState, title: document.title, html: (document.body?.innerHTML ?? "").slice(0, 1000) });',
+      args: [],
+    }).catch((err) => `diag failed: ${err}`);
+    assert.ok(settingsBtn, `Settings navigation button found (dom: ${diag})`);
+  }
   const elemId = settingsBtn['element-6066-11e4-a52e-4f735466cecf'] ?? settingsBtn.ELEMENT;
   await wd('POST', `/session/${sessionId}/element/${elemId}/click`, {});
 

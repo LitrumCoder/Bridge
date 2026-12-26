@@ -5,7 +5,7 @@ test.describe('Bridge Desktop UI (mock IPC)', () => {
     await page.goto('/');
 
     // Devices
-    await expect(page.getByText('laptop')).toBeVisible();
+    await expect(page.getByText('laptop', { exact: true })).toBeVisible();
     await expect(page.getByTestId('cursor')).toContainText('laptop');
     await page.getByTestId('show-code').click();
     await expect(page.getByTestId('pair-code')).toHaveText('483 921');
@@ -32,8 +32,8 @@ test.describe('Bridge Desktop UI (mock IPC)', () => {
     await page.locator('button').filter({ hasText: /Pause|Пауза/ }).click();
     await expect(page.getByTestId('state')).toHaveText(/paused|на паузе/);
     await page.locator('input[type="text"], input:not([type])').first().fill('Home');
-    await page.locator('button.primary').click();
-    await expect(page.getByText('Home')).toBeVisible();
+    await page.locator('button.primary').filter({ hasText: /Save|Сохранить/ }).click();
+    await expect(page.getByText('Home', { exact: true })).toBeVisible();
 
     // Logs: filter
     await page.locator('[data-section="logs"]').click();

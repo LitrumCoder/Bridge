@@ -77,7 +77,7 @@ class GitHubUpdaterTest {
 
     @Test
     fun sha256AndCacheCleanupWork() {
-        val dir = createTempDir(prefix = "bridge-upd-test-")
+        val dir = kotlin.io.path.createTempDirectory(prefix = "bridge-upd-test-").toFile()
         try {
             val oldDir = File(dir, "0.1.0").apply { mkdirs() }
             File(oldDir, "old.apk").writeText("old")
