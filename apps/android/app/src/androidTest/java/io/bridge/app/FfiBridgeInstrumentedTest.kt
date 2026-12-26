@@ -99,7 +99,7 @@ class FfiBridgeInstrumentedTest {
                     it is FfiNodeEvent.TransferUpdated &&
                         it.transfer.id == tid &&
                         it.transfer.state == "done" &&
-                        it.transfer.savedPaths.is_empty().not()
+                        it.transfer.savedPaths.isNotEmpty()
                 }
             }
             val savedPath = eventsB
