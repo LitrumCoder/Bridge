@@ -26,8 +26,10 @@ struct Shared {
     root: u32,
     wake_window: u32,
     grab: AtomicBool,
+    grab_raw_seen: AtomicBool,
     pos: Mutex<(i32, i32)>,
     park: Mutex<(i32, i32)>,
+    grab_pos: Mutex<(i32, i32)>,
     xtest_devices: HashSet<u16>,
     sink: Mutex<Option<Arc<dyn CaptureSink>>>,
 }
@@ -138,8 +140,10 @@ impl X11Capture {
                 root,
                 wake_window,
                 grab: AtomicBool::new(false),
+                grab_raw_seen: AtomicBool::new(false),
                 pos: Mutex::new((i32::from(pointer.root_x), i32::from(pointer.root_y))),
                 park: Mutex::new((0, 0)),
+                grab_pos: Mutex::new((0, 0)),
                 xtest_devices,
                 sink: Mutex::new(None),
             }),
@@ -167,6 +171,7 @@ fn run(shared: Arc<Shared>) {
                 let (dx, dy) = raw_delta(&e.valuator_mask, &e.axisvalues);
                 let grabbing = shared.grab.load(Ordering::Acquire);
                 let (x, y) = if grabbing {
+                    shared.grab_raw_seen.store(true, Ordering::Release);
                     *shared.park.lock().unwrap_or_else(|p| p.into_inner())
                 } else {
                     *shared.pos.lock().unwrap_or_else(|p| p.into_inner())
@@ -187,6 +192,29 @@ fn run(shared: Arc<Shared>) {
                     dx: dx.round() as i32,
                     dy: dy.round() as i32,
                 })
+            }
+            Event::MotionNotify(e)
+                if shared.grab.load(Ordering::Acquire)
+                    && !shared.grab_raw_seen.load(Ordering::Acquire) =>
+            {
+                let (nx, ny) = (i32::from(e.root_x), i32::from(e.root_y));
+                let (dx, dy) = {
+                    let mut prev = shared.grab_pos.lock().unwrap_or_else(|p| p.into_inner());
+                    let d = (nx - prev.0, ny - prev.1);
+                    *prev = (nx, ny);
+                    d
+                };
+                if dx == 0 && dy == 0 {
+                    None
+                } else {
+                    let park = *shared.park.lock().unwrap_or_else(|p| p.into_inner());
+                    Some(CaptureEvent::Motion {
+                        x: park.0,
+                        y: park.1,
+                        dx,
+                        dy,
+                    })
+                }
             }
             Event::XinputRawKeyPress(e) if !skip(e.sourceid) => {
                 let repeat = !pressed.insert(e.detail);
@@ -250,6 +278,7 @@ impl InputCapture for X11Capture {
     fn set_grab(&self, grab: bool) {
         let s = &self.shared;
         let c = &s.conn;
+        s.grab_raw_seen.store(false, Ordering::Release);
         if grab {
             let screen = &c.setup().roots[0];
             let park = (
@@ -257,6 +286,7 @@ impl InputCapture for X11Capture {
                 i32::from(screen.height_in_pixels) / 2,
             );
             *s.park.lock().unwrap_or_else(|p| p.into_inner()) = park;
+            *s.grab_pos.lock().unwrap_or_else(|p| p.into_inner()) = park;
             let mask = CoreMask::POINTER_MOTION | CoreMask::BUTTON_PRESS | CoreMask::BUTTON_RELEASE;
             let _ = c.grab_pointer(
                 false,
@@ -291,6 +321,7 @@ impl InputCapture for X11Capture {
             .warp_pointer(NONE, s.root, 0, 0, 0, 0, x as i16, y as i16);
         let _ = s.conn.flush();
         *s.pos.lock().unwrap_or_else(|p| p.into_inner()) = (x, y);
+        *s.grab_pos.lock().unwrap_or_else(|p| p.into_inner()) = (x, y);
     }
 
     fn stop(&self) {
@@ -308,6 +339,12 @@ impl InputCapture for X11Capture {
         if let Some(t) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = t.join();
         }
+    }
+}
+
+impl Drop for X11Capture {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

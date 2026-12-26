@@ -3038,10 +3038,10 @@ sealed class FfiException: kotlin.Exception() {
     
     class Message(
         
-        val `message`: kotlin.String
+        val `detail`: kotlin.String
         ) : FfiException() {
         override val message
-            get() = "message=${ `message` }"
+            get() = "detail=${ `detail` }"
     }
     
 
@@ -3075,7 +3075,7 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             is FfiException.Message -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`message`)
+                + FfiConverterString.allocationSize(value.`detail`)
             )
         }
     }
@@ -3084,7 +3084,7 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
         when(value) {
             is FfiException.Message -> {
                 buf.putInt(1)
-                FfiConverterString.write(value.`message`, buf)
+                FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

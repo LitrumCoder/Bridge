@@ -163,7 +163,9 @@ pub const MAX_COORD: i32 = 1 << 20;
 
 impl Validate for Enter {
     fn validate(&self) -> Result<(), DecodeError> {
-        if self.x.abs() > MAX_COORD || self.y.abs() > MAX_COORD {
+        if !(-MAX_COORD..=MAX_COORD).contains(&self.x)
+            || !(-MAX_COORD..=MAX_COORD).contains(&self.y)
+        {
             return Err(DecodeError::Invalid("enter position out of range"));
         }
         Ok(())
@@ -181,7 +183,9 @@ impl Validate for Key {
 
 impl Validate for Wheel {
     fn validate(&self) -> Result<(), DecodeError> {
-        if self.dx.abs() > MAX_WHEEL || self.dy.abs() > MAX_WHEEL {
+        if !(-MAX_WHEEL..=MAX_WHEEL).contains(&self.dx)
+            || !(-MAX_WHEEL..=MAX_WHEEL).contains(&self.dy)
+        {
             return Err(DecodeError::Invalid("wheel delta out of range"));
         }
         Ok(())
@@ -238,8 +242,12 @@ impl Motion {
 impl Validate for Motion {
     fn validate(&self) -> Result<(), DecodeError> {
         let ok = match *self {
-            Self::Absolute { x, y, .. } => x.abs() <= MAX_COORD && y.abs() <= MAX_COORD,
-            Self::Relative { dx, dy, .. } => dx.abs() <= MAX_COORD && dy.abs() <= MAX_COORD,
+            Self::Absolute { x, y, .. } => {
+                (-MAX_COORD..=MAX_COORD).contains(&x) && (-MAX_COORD..=MAX_COORD).contains(&y)
+            }
+            Self::Relative { dx, dy, .. } => {
+                (-MAX_COORD..=MAX_COORD).contains(&dx) && (-MAX_COORD..=MAX_COORD).contains(&dy)
+            }
         };
         if ok {
             Ok(())
@@ -358,6 +366,60 @@ mod tests {
                     dy: 0
                 })
                 .expect("e")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validation_handles_i32_min_without_overflow() {
+        let roundtrip = |msg: InputMessage| {
+            let env = msg.to_envelope().expect("encode");
+            InputMessage::from_envelope(&Envelope::parse(&env.to_bytes()).expect("parse"))
+        };
+        assert!(
+            roundtrip(
+                Enter {
+                    screen: 0,
+                    x: i32::MIN,
+                    y: 0,
+                    locks: LockState::default(),
+                    layout: None,
+                }
+                .into()
+            )
+            .is_err()
+        );
+        assert!(
+            roundtrip(
+                Wheel {
+                    dx: i32::MIN,
+                    dy: 0,
+                }
+                .into()
+            )
+            .is_err()
+        );
+        assert!(
+            decode_payload::<Motion>(
+                &encode_payload(&Motion::Absolute {
+                    seq: 1,
+                    screen: 0,
+                    x: i32::MIN,
+                    y: i32::MIN,
+                })
+                .expect("encode")
+            )
+            .is_err()
+        );
+        assert!(
+            decode_payload::<Motion>(
+                &encode_payload(&Motion::Relative {
+                    seq: 1,
+                    dx: i32::MIN,
+                    dy: i32::MIN,
+                })
+                .expect("encode")
             )
             .is_err()
         );

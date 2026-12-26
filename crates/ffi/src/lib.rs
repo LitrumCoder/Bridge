@@ -36,14 +36,14 @@ uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
-    #[error("{message}")]
-    Message { message: String },
+    #[error("{detail}")]
+    Message { detail: String },
 }
 
 impl FfiError {
-    fn msg(message: impl Into<String>) -> Self {
+    fn msg(detail: impl Into<String>) -> Self {
         Self::Message {
-            message: message.into(),
+            detail: detail.into(),
         }
     }
 }

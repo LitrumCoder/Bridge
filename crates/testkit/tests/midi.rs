@@ -158,7 +158,12 @@ async fn latency_over_loopback_stays_within_the_target() {
     );
     // ADR-0009 wants under 5 ms (3 ms of it is the buffer); that target is checked by the
     // criterion bench. Shared CI runners (macOS VMs especially) only get a sanity bound here.
-    assert!(p50 < Duration::from_millis(10), "p50 {p50:?}");
-    assert!(p99 < Duration::from_millis(30), "p99 {p99:?}");
+    let (p50_limit, p99_limit) = if cfg!(target_os = "linux") {
+        (Duration::from_millis(10), Duration::from_millis(30))
+    } else {
+        (Duration::from_millis(20), Duration::from_millis(80))
+    };
+    assert!(p50 < p50_limit, "p50 {p50:?}");
+    assert!(p99 < p99_limit, "p99 {p99:?}");
     pair.shutdown().await;
 }

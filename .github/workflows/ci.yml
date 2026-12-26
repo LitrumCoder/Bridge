@@ -173,7 +173,11 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb
+        run: |
+          sudo apt-get update
+          WEBKIT_DRIVER=webkitgtk-webdriver
+          apt-cache show webkitgtk-webdriver >/dev/null 2>&1 || WEBKIT_DRIVER=webkit2gtk-driver
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev "$WEBKIT_DRIVER" xvfb
       - working-directory: apps/desktop
         run: npm ci && npm run build
       - working-directory: apps/desktop/src-tauri

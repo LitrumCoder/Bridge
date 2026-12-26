@@ -106,7 +106,11 @@ fn xtest_injection_is_seen_by_xinput2_capture() {
             break;
         }
     }
-    assert!(moved, "motion while grabbed");
+    assert!(
+        moved,
+        "motion while grabbed; captured: {:?}",
+        rec.0.lock().unwrap()
+    );
     capture.set_grab(false);
 
     let locks = screens.locks();

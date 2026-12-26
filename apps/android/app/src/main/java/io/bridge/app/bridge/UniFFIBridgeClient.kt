@@ -293,7 +293,7 @@ class UniFFIBridgeClient : BridgeClient {
 
     private fun cleanErrorMessage(e: FfiException): String =
         when (e) {
-            is FfiException.Message -> e.message.removePrefix("message=")
+            is FfiException.Message -> e.detail
         }
 }
 
