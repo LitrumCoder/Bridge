@@ -453,6 +453,11 @@ fn pairing_with_the_right_code_pairs_and_activates() {
         e,
         CoreEvent::PeerPermissions { granted, .. } if granted == &vec![PermissionId::CLIPBOARD]
     )));
+    // The initiator also granted its default permissions to the responder.
+    assert!(out.events_b.iter().any(|e| matches!(
+        e,
+        CoreEvent::PeerPermissions { granted, .. } if granted == &vec![PermissionId::CLIPBOARD]
+    )));
 }
 
 #[test]

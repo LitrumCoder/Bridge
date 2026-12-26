@@ -925,6 +925,7 @@ impl Core {
                     );
                 }
                 s.info.trusted = true;
+                s.info.granted = self.config.default_grants.clone();
                 s.phase = Phase::AwaitServerHello;
                 self.actions
                     .push_back(Action::Event(CoreEvent::Paired { conn, peer, role }));

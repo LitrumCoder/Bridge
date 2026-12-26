@@ -606,6 +606,7 @@ impl NodeHandle {
         let peer = conn.peer();
         let (conn_id, mut closed) = self.attach(conn, Role::Initiator, Some(secret)).await?;
         let outcome = tokio::time::timeout(PAIR_TIMEOUT, async {
+            let mut paired: Option<DeviceId> = None;
             loop {
                 let ev = tokio::select! {
                     ev = events.recv() => ev,
@@ -616,7 +617,13 @@ impl NodeHandle {
                 };
                 match ev {
                     Ok(NodeEvent::Core(CoreEvent::Paired { conn, peer, .. })) if conn == conn_id => {
-                        return Ok(peer);
+                        if self.is_connected(&peer) {
+                            return Ok(peer);
+                        }
+                        paired = Some(peer);
+                    }
+                    Ok(NodeEvent::Core(CoreEvent::PeerUp(p))) if paired == Some(p.id) => {
+                        return Ok(p.id);
                     }
                     Ok(NodeEvent::Core(CoreEvent::PairingFailed { conn, reason, .. })) if conn == conn_id => {
                         return Err(reason);
@@ -1241,7 +1248,6 @@ impl Driver {
     }
 
     fn execute(&mut self) {
-        let mut peers_changed = false;
         while let Some(action) = self.core.poll_action() {
             match action {
                 Action::Send {
@@ -1278,17 +1284,17 @@ impl Driver {
                     }
                 }
                 Action::Event(event) => {
-                    peers_changed |= matches!(
+                    let peers_changed = matches!(
                         event,
                         CoreEvent::PeerUp(_) | CoreEvent::PeerDown { .. } | CoreEvent::Clock { .. }
                     );
                     self.on_event(&event);
+                    if peers_changed {
+                        self.refresh_status();
+                    }
                     let _ = self.events.send(NodeEvent::Core(event));
                 }
             }
-        }
-        if peers_changed {
-            self.refresh_status();
         }
     }
 

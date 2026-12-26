@@ -41,6 +41,12 @@ jobs:
       - run: bash .github/scripts/annotate.sh cargo test --workspace --locked
         shell: bash
       - run: cargo xtask check-deps
+      - if: runner.os == 'macOS'
+        run: |
+          bash .github/scripts/annotate.sh cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo test --locked -p bridge-platform --features mock --test macos_native -- --test-threads=1 --nocapture
+        env:
+          BRIDGE_MACOS_TESTS: "1"
 
   platform-x11:
     name: X11 capture and injection (Xvfb)
@@ -62,19 +68,6 @@ jobs:
       - run: cargo test --locked -p bridge-platform --features mock --test windows_native -- --test-threads=1 --nocapture
         env:
           BRIDGE_PLATFORM_TESTS: "1"
-
-  platform-macos:
-    name: macOS platform & tests
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: bash .github/scripts/annotate.sh cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: bash .github/scripts/annotate.sh cargo test --workspace --locked
-      - run: cargo test --locked -p bridge-platform --features mock --test macos_native -- --test-threads=1 --nocapture
-        env:
-          BRIDGE_MACOS_TESTS: "1"
 
   deny:
     name: cargo-deny

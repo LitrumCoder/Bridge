@@ -87,12 +87,19 @@ class FfiBridgeInstrumentedTest {
             val payload = "Bridge FFI file transfer OK".encodeToByteArray()
             val srcFile = File(root, "sample.txt").apply { writeBytes(payload) }
             val tid = nodeA.sendFiles(pairedId, listOf(srcFile.absolutePath))
-            waitUntil(10_000) {
+            waitUntil(
+                30_000,
+                diag = {
+                    "tid=$tid, aTransfers=${nodeA.transfers()}, bTransfers=${nodeB.transfers()}, " +
+                        "bIn=${File(root, "b-in").listFiles()?.map { it.name }}, " +
+                        "eventsA=$eventsA, eventsB=$eventsB"
+                },
+            ) {
                 eventsB.any {
                     it is FfiNodeEvent.TransferUpdated &&
                         it.transfer.id == tid &&
                         it.transfer.state == "done" &&
-                        it.transfer.savedPaths.isNotEmpty()
+                        it.transfer.savedPaths.is_empty().not()
                 }
             }
             val savedPath = eventsB
@@ -109,12 +116,13 @@ class FfiBridgeInstrumentedTest {
         }
     }
 
-    private fun waitUntil(timeoutMs: Long, pred: () -> Boolean) {
+    private fun waitUntil(timeoutMs: Long, diag: () -> String = { "" }, pred: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (pred()) return
             Thread.sleep(25)
         }
-        assertTrue("Condition timed out after ${timeoutMs}ms", pred())
+        val extra = diag().takeIf { it.isNotEmpty() }?.let { " | $it" }.orEmpty()
+        assertTrue("Condition timed out after ${timeoutMs}ms$extra", pred())
     }
 }

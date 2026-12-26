@@ -338,3 +338,106 @@ fn qr_pairing_touchpad_clipboard_files_and_states_with_desktop() {
     desk_rt.block_on(desk_node.shutdown());
     let _ = listener.snapshot();
 }
+
+#[test]
+fn two_ffi_nodes_pair_and_exchange_clipboard_and_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let events_a = Arc::new(RecordingListener::default());
+    let events_b = Arc::new(RecordingListener::default());
+
+    let node_a = BridgeNode::start(
+        FfiConfig {
+            name: "Phone-A".into(),
+            data_dir: root.join("a-data").to_string_lossy().into_owned(),
+            incoming_dir: root.join("a-in").to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        events_a.clone(),
+    )
+    .unwrap();
+    let node_b = BridgeNode::start(
+        FfiConfig {
+            name: "Node-B".into(),
+            data_dir: root.join("b-data").to_string_lossy().into_owned(),
+            incoming_dir: root.join("b-in").to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        events_b.clone(),
+    )
+    .unwrap();
+
+    let invite = node_b.open_pairing().unwrap();
+    assert!(parse_qr_uri(invite.qr_uri).is_some());
+    let port_b = node_b
+        .status()
+        .listen_addr
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    let paired_id = node_a
+        .pair_code(format!("127.0.0.1:{port_b}"), invite.code)
+        .unwrap();
+    assert_eq!(paired_id, node_b.status().device_id);
+
+    assert!(events_a.wait_until(Duration::from_secs(5), |_| {
+        node_a
+            .devices()
+            .iter()
+            .any(|p| p.id == paired_id && p.connected)
+            && node_b.devices().iter().any(|p| p.connected)
+    }));
+
+    node_a.push_clipboard_text("hello-from-android-ffi".into());
+    assert!(events_b.wait_until(Duration::from_secs(5), |evs| {
+        evs.iter()
+            .any(|e| matches!(e, FfiNodeEvent::ClipboardText { text } if text == "hello-from-android-ffi"))
+    }));
+
+    let payload = b"Bridge FFI file transfer OK";
+    let src_file = root.join("sample.txt");
+    std::fs::write(&src_file, payload).unwrap();
+    let tid = node_a
+        .send_files(paired_id, vec![src_file.to_string_lossy().into_owned()])
+        .unwrap();
+
+    assert!(
+        events_b.wait_until(Duration::from_secs(10), |evs| {
+            evs.iter().any(|e| {
+                matches!(
+                    e,
+                    FfiNodeEvent::TransferUpdated { transfer }
+                        if transfer.id == tid && transfer.state == "done" && !transfer.saved_paths.is_empty()
+                )
+            })
+        }),
+        "node_a transfers={:?}, node_b transfers={:?}, events_b={:?}",
+        node_a.transfers(),
+        node_b.transfers(),
+        events_b.snapshot()
+    );
+
+    let saved = events_b
+        .snapshot()
+        .into_iter()
+        .find_map(|e| match e {
+            FfiNodeEvent::TransferUpdated { transfer }
+                if transfer.id == tid && transfer.state == "done" =>
+            {
+                transfer.saved_paths.into_iter().next()
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), payload);
+
+    node_a.shutdown();
+    node_b.shutdown();
+}

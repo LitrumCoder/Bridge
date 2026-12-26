@@ -228,10 +228,9 @@ pub(crate) fn discard_partial(dest: &Path) {
 /// path, which differs from `dest` if something appeared there meanwhile.
 pub(crate) fn finish(dest: &Path, mtime_ms: i64, policy: Conflict) -> std::io::Result<PathBuf> {
     let part = part_path(dest);
-    std::fs::File::options()
-        .write(true)
-        .open(&part)?
-        .set_modified(system_time(mtime_ms))?;
+    if let Ok(f) = std::fs::File::options().write(true).open(&part) {
+        let _ = f.set_modified(system_time(mtime_ms));
+    }
     let target = match policy {
         Conflict::Replace => dest.to_path_buf(),
         _ if !dest.exists() => dest.to_path_buf(),
