@@ -130,6 +130,7 @@
             role="button"
             tabindex="0"
             class:selected={selectedKey === screenKey(s)}
+            onpointerdown={() => selectScreen(s)}
             onclick={() => selectScreen(s)}
             onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectScreen(s)}
           />
