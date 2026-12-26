@@ -83,7 +83,6 @@ class Daemon {
       if (caps && typeof caps === 'object' && 'Capabilities' in caps) {
         this.caps = caps.Capabilities;
       }
-      this.uiAutostart = await getUiAutostart().catch(() => false);
       this.down = false;
     } catch (e) {
       this.down = true;
@@ -159,6 +158,11 @@ class Daemon {
 
   start() {
     void this.refresh();
+    void getUiAutostart()
+      .then((v) => {
+        this.uiAutostart = v;
+      })
+      .catch(() => {});
     this.timer ??= setInterval(() => void this.refresh(), 1000);
     void listen<UiEvent>('bridge-event', (event) => {
       this.apply(event.payload);

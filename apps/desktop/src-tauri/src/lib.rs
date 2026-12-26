@@ -99,12 +99,9 @@ fn find_daemon_binary() -> Option<PathBuf> {
     None
 }
 
-fn spawn_daemon(ipc_endpoint: &str) -> Result<(), String> {
-    let bin =
-        find_daemon_binary().ok_or("bridged binary was not found next to the app or in PATH")?;
-    let mut cmd = Command::new(bin);
-    cmd.args(["--ipc", ipc_endpoint])
-        .stdin(Stdio::null())
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
@@ -113,6 +110,14 @@ fn spawn_daemon(ipc_endpoint: &str) -> Result<(), String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd
+}
+
+fn spawn_daemon(ipc_endpoint: &str) -> Result<(), String> {
+    let bin =
+        find_daemon_binary().ok_or("bridged binary was not found next to the app or in PATH")?;
+    let mut cmd = hidden_command(bin);
+    cmd.args(["--ipc", ipc_endpoint]);
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -156,116 +161,121 @@ fn render_ui_plist(exe: &Path) -> String {
 }
 
 #[tauri::command]
-fn get_ui_autostart() -> bool {
-    #[cfg(windows)]
-    {
-        Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "BridgeApp",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        base.is_some_and(|d| d.join("autostart").join("bridge-app.desktop").exists())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::env::var_os("HOME").is_some_and(|h| {
-            PathBuf::from(h)
-                .join("Library")
-                .join("LaunchAgents")
-                .join("app.bridge.desktop.plist")
-                .exists()
-        })
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        false
-    }
+async fn get_ui_autostart() -> bool {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        {
+            hidden_command("reg")
+                .args([
+                    "query",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "BridgeApp",
+                ])
+                .status()
+                .is_ok_and(|s| s.success())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let base = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+            base.is_some_and(|d| d.join("autostart").join("bridge-app.desktop").exists())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::env::var_os("HOME").is_some_and(|h| {
+                PathBuf::from(h)
+                    .join("Library")
+                    .join("LaunchAgents")
+                    .join("app.bridge.desktop.plist")
+                    .exists()
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            false
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tauri::command]
-fn set_ui_autostart(enabled: bool) -> Result<(), String> {
+async fn set_ui_autostart(enabled: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        let status = if enabled {
-            let val = format!("\"{}\"", exe.display());
-            Command::new("reg")
-                .args([
-                    "add",
-                    key,
-                    "/v",
-                    "BridgeApp",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &val,
-                    "/f",
-                ])
-                .status()
-        } else {
-            Command::new("reg")
-                .args(["delete", key, "/v", "BridgeApp", "/f"])
-                .status()
-        }
-        .map_err(|e| e.to_string())?;
-        if !status.success() && enabled {
-            return Err("reg add failed".into());
-        }
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .ok_or("cannot determine XDG_CONFIG_HOME")?;
-        let path = base.join("autostart").join("bridge-app.desktop");
-        if enabled {
-            if let Some(p) = path.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+            let status = if enabled {
+                let val = format!("\"{}\"", exe.display());
+                hidden_command("reg")
+                    .args([
+                        "add",
+                        key,
+                        "/v",
+                        "BridgeApp",
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        &val,
+                        "/f",
+                    ])
+                    .status()
+            } else {
+                hidden_command("reg")
+                    .args(["delete", key, "/v", "BridgeApp", "/f"])
+                    .status()
             }
-            std::fs::write(path, render_ui_desktop(&exe)).map_err(|e| e.to_string())
-        } else {
-            let _ = std::fs::remove_file(path);
+            .map_err(|e| e.to_string())?;
+            if !status.success() && enabled {
+                return Err("reg add failed".into());
+            }
             Ok(())
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME").ok_or("cannot determine HOME")?;
-        let path = PathBuf::from(home)
-            .join("Library")
-            .join("LaunchAgents")
-            .join("app.bridge.desktop.plist");
-        if enabled {
-            if let Some(p) = path.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        {
+            let base = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+                .ok_or("cannot determine XDG_CONFIG_HOME")?;
+            let path = base.join("autostart").join("bridge-app.desktop");
+            if enabled {
+                if let Some(p) = path.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(path, render_ui_desktop(&exe)).map_err(|e| e.to_string())
+            } else {
+                let _ = std::fs::remove_file(path);
+                Ok(())
             }
-            std::fs::write(path, render_ui_plist(&exe)).map_err(|e| e.to_string())
-        } else {
-            let _ = std::fs::remove_file(path);
-            Ok(())
         }
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (exe, enabled);
-        Err("autostart is unsupported on this OS".into())
-    }
+        #[cfg(target_os = "macos")]
+        {
+            let home = std::env::var_os("HOME").ok_or("cannot determine HOME")?;
+            let path = PathBuf::from(home)
+                .join("Library")
+                .join("LaunchAgents")
+                .join("app.bridge.desktop.plist");
+            if enabled {
+                if let Some(p) = path.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(path, render_ui_plist(&exe)).map_err(|e| e.to_string())
+            } else {
+                let _ = std::fs::remove_file(path);
+                Ok(())
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (exe, enabled);
+            Err("autostart is unsupported on this OS".into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn show(app: &AppHandle) {

@@ -690,8 +690,15 @@ fn launch_installer(file_path: &Path, asset_name: &str) -> Result<(), String> {
             c.arg("/i").arg(file_path);
             c
         } else {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut c = Command::new("cmd");
-            c.args(["/C", "start", ""]).arg(file_path);
+            c.args(["/C", "start", ""])
+                .arg(file_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
             c
         };
         cmd.spawn()

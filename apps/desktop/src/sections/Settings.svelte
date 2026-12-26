@@ -23,7 +23,11 @@
 
   async function saveSettings(next: DaemonSettings) {
     saved = false;
-    await setUiAutostart(next.autostart).catch(() => {});
+    await setUiAutostart(next.autostart)
+      .then(() => {
+        daemon.uiAutostart = next.autostart;
+      })
+      .catch(() => {});
     if (await daemon.run({ UpdateSettings: next })) {
       draft = { ...next, midi_allowed_ports: [...next.midi_allowed_ports], hotkeys: { ...next.hotkeys } };
       saved = true;
