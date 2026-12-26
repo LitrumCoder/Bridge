@@ -2,6 +2,7 @@
 //! here (ADR-0010). Closing the window hides it to the tray.
 
 mod overlays;
+mod updater;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -362,22 +363,90 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[tauri::command]
+fn app_version(updater: State<'_, updater::Updater>) -> String {
+    updater.current_version()
+}
+
+#[tauri::command]
+fn get_update_status(updater: State<'_, updater::Updater>) -> updater::UpdateState {
+    updater.status()
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    app: AppHandle,
+    updater: State<'_, updater::Updater>,
+) -> Result<updater::UpdateState, String> {
+    Ok(updater.check_and_download(Some(&app), false).await)
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    daemon: State<'_, Daemon>,
+    updater: State<'_, updater::Updater>,
+) -> Result<(), String> {
+    let _ = tokio::time::timeout(
+        Duration::from_millis(1500),
+        daemon.request(Request::Shutdown),
+    )
+    .await;
+    updater.install()?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_auto_update(updater: State<'_, updater::Updater>) -> bool {
+    updater.auto_update()
+}
+
+#[tauri::command]
+fn set_auto_update(updater: State<'_, updater::Updater>, enabled: bool) -> Result<(), String> {
+    updater.set_auto_update(enabled)
+}
+
+fn spawn_startup_update_check(app: AppHandle, updater: updater::Updater) {
+    let disabled = std::env::var("BRIDGE_NO_AUTO_UPDATE")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if disabled {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if updater.auto_update() {
+            let _ = updater.check_and_download(Some(&app), true).await;
+        }
+    });
+}
+
 pub fn run() {
     let _ = (&render_ui_desktop, &render_ui_plist);
+    let updater = updater::Updater::new();
+    let startup_updater = updater.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .manage(Daemon::default())
+        .manage(updater)
         .invoke_handler(tauri::generate_handler![
             ipc,
             qr_svg,
             start_daemon,
             get_ui_autostart,
-            set_ui_autostart
+            set_ui_autostart,
+            app_version,
+            get_update_status,
+            check_for_updates,
+            install_update,
+            get_auto_update,
+            set_auto_update
         ])
-        .setup(|app| {
+        .setup(move |app| {
             tray(app.handle())?;
             event_loop(app.handle().clone());
+            spawn_startup_update_check(app.handle().clone(), startup_updater);
             Ok(())
         })
         .on_window_event(|window, event| {

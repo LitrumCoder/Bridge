@@ -11,6 +11,7 @@ import type {
   Response,
   ScreenPlacement,
   TransferEntry,
+  UpdateState,
 } from './types';
 
 // A fake daemon for `npm run build:mock`, Vitest, and Playwright tests.
@@ -42,6 +43,8 @@ export interface MockState {
   logs: LogEntry[];
   settings: DaemonSettings;
   uiAutostart: boolean;
+  autoUpdate: boolean;
+  updateState: UpdateState;
   midiPorts: MidiPortInfo[];
   caps: PlatformCaps;
 }
@@ -87,6 +90,8 @@ export function initialState(): MockState {
       },
     },
     uiAutostart: false,
+    autoUpdate: true,
+    updateState: { kind: 'idle' },
     midiPorts: [
       { name: 'Keystation 49', is_input: true, shared: true },
       { name: 'Synth Out', is_input: false, shared: true },
@@ -240,6 +245,18 @@ export function install() {
     if (cmd === 'get_ui_autostart') return s.uiAutostart;
     if (cmd === 'set_ui_autostart') {
       s.uiAutostart = (args as { enabled: boolean }).enabled;
+      return null;
+    }
+    if (cmd === 'app_version') return '0.1.0';
+    if (cmd === 'get_update_status') return s.updateState;
+    if (cmd === 'check_for_updates') {
+      s.updateState = { kind: 'upToDate', current: '0.1.0' };
+      return s.updateState;
+    }
+    if (cmd === 'install_update') return null;
+    if (cmd === 'get_auto_update') return s.autoUpdate;
+    if (cmd === 'set_auto_update') {
+      s.autoUpdate = (args as { enabled: boolean }).enabled;
       return null;
     }
     if (cmd === 'plugin:dialog|open') return ['C:\\Users\\me\\photo.jpg'];

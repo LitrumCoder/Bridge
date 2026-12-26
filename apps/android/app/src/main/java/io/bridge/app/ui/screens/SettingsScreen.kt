@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.bridge.app.model.UiAppState
+import io.bridge.app.model.UiUpdateStatus
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -40,6 +41,9 @@ fun SettingsScreen(
     onDeviceNameChanged: (String) -> Unit,
     onSaveProfile: (String, Boolean) -> Unit,
     onForgetProfile: (String) -> Unit,
+    onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onInstallUpdate: (UiUpdateStatus.Ready) -> Unit = {},
 ) {
     var nameDraft by remember(state.status.name) { mutableStateOf(state.status.name) }
     var profileName by remember { mutableStateOf("") }
@@ -153,6 +157,60 @@ fun SettingsScreen(
                             Text("Forget")
                         }
                     }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Updates", style = MaterialTheme.typography.titleSmall)
+                SwitchRow(
+                    title = "Auto-check and download updates on launch",
+                    checked = state.autoCheckUpdates,
+                    onCheckedChange = onAutoCheckUpdatesChanged,
+                )
+                val busy = state.updateStatus is UiUpdateStatus.Checking ||
+                    state.updateStatus is UiUpdateStatus.Downloading
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onCheckForUpdates,
+                        enabled = !busy,
+                    ) {
+                        Text("Check now")
+                    }
+                    val ready = state.updateStatus as? UiUpdateStatus.Ready
+                    if (ready != null) {
+                        Button(onClick = { onInstallUpdate(ready) }) {
+                            Text("Install v${ready.version}")
+                        }
+                    }
+                }
+                val statusText = when (val st = state.updateStatus) {
+                    UiUpdateStatus.Idle -> ""
+                    UiUpdateStatus.Checking -> "Checking for updates…"
+                    is UiUpdateStatus.UpToDate -> "Up to date (v${st.current})"
+                    is UiUpdateStatus.Downloading -> {
+                        val total = st.total
+                        if (total != null && total > 0L) {
+                            val pct = ((st.downloaded * 100L) / total).coerceIn(0L, 100L)
+                            "Downloading v${st.version} ($pct%)"
+                        } else {
+                            "Downloading v${st.version}…"
+                        }
+                    }
+
+                    is UiUpdateStatus.Ready -> "Update v${st.version} downloaded and verified"
+                    is UiUpdateStatus.Error -> "Update error: ${st.message}"
+                }
+                if (statusText.isNotEmpty()) {
+                    Text(statusText, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

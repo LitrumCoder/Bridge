@@ -7,17 +7,25 @@ import { base32 } from '../../src/lib/base32';
 import { daemon } from '../../src/lib/daemon.svelte';
 import { LAPTOP, type MockState, handle, initialState } from '../../src/lib/mock';
 import { settings } from '../../src/lib/settings.svelte';
+import { updater } from '../../src/lib/updater.svelte';
 import type { Request } from '../../src/lib/types';
 
 let requests: Request[] = [];
 let state: MockState;
 let startDaemonCalls = 0;
+let installUpdateCalls = 0;
+let checkUpdateCalls = 0;
 
 beforeEach(() => {
   state = initialState();
   requests = [];
   startDaemonCalls = 0;
+  installUpdateCalls = 0;
+  checkUpdateCalls = 0;
   daemon.dismissedNotes = false;
+  updater.status = { kind: 'idle' };
+  updater.autoUpdate = true;
+  updater.dismissedVersion = null;
   settings.setLang('en');
   mockIPC((cmd, args) => {
     if (cmd === 'ipc') {
@@ -35,12 +43,29 @@ beforeEach(() => {
       state.uiAutostart = (args as { enabled: boolean }).enabled;
       return null;
     }
+    if (cmd === 'app_version') return '0.1.0';
+    if (cmd === 'get_update_status') return state.updateState;
+    if (cmd === 'check_for_updates') {
+      checkUpdateCalls++;
+      state.updateState = { kind: 'upToDate', current: '0.1.0' };
+      return state.updateState;
+    }
+    if (cmd === 'install_update') {
+      installUpdateCalls++;
+      return null;
+    }
+    if (cmd === 'get_auto_update') return state.autoUpdate;
+    if (cmd === 'set_auto_update') {
+      state.autoUpdate = (args as { enabled: boolean }).enabled;
+      return null;
+    }
     return null;
   });
 });
 
 afterEach(() => {
   daemon.stop();
+  updater.stop();
   cleanup();
   clearMocks();
 });
@@ -179,5 +204,35 @@ describe('App', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     await fireEvent.click(screen.getByText(settings.t.common.startService));
     await waitFor(() => expect(startDaemonCalls).toBe(1));
+  });
+
+  it('shows ready update banner, installs, and allows dismissing', async () => {
+    state.updateState = {
+      kind: 'ready',
+      version: '0.2.0',
+      asset: 'Bridge_0.2.0_x64-setup.exe',
+      file_path: 'C:\\temp\\Bridge_0.2.0_x64-setup.exe',
+      sha256: 'a'.repeat(64),
+      notes: 'Bug fixes',
+      html_url: 'https://github.com/LitrumCoder/Bridge/releases/tag/v0.2.0',
+    };
+    render(App);
+    const banner = await screen.findByTestId('update-banner');
+    expect(banner.textContent).toContain('0.2.0');
+    await fireEvent.click(screen.getByTestId('install-update'));
+    await waitFor(() => expect(installUpdateCalls).toBe(1));
+    await fireEvent.click(screen.getByTestId('dismiss-update'));
+    await waitFor(() => expect(screen.queryByTestId('update-banner')).toBeNull());
+  });
+
+  it('checks updates and toggles auto-update in settings', async () => {
+    render(App);
+    await fireEvent.click(await screen.findByText('Settings', { selector: 'button' }));
+    const toggle = await screen.findByTestId('auto-update-toggle');
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(state.autoUpdate).toBe(false));
+    await fireEvent.click(screen.getByTestId('check-updates'));
+    await waitFor(() => expect(checkUpdateCalls).toBe(1));
+    expect((await screen.findByTestId('update-status-text')).textContent).toContain('0.1.0');
   });
 });

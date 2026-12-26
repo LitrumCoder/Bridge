@@ -121,6 +121,14 @@ export interface DaemonSettings {
   hotkeys: HotkeySettings;
 }
 
+export type UpdateState =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'upToDate'; current: string }
+  | { kind: 'downloading'; version: string; asset: string; downloaded: number; total: number | null; notes: string; html_url: string }
+  | { kind: 'ready'; version: string; asset: string; file_path: string; sha256: string; notes: string; html_url: string }
+  | { kind: 'error'; message: string };
+
 export interface PlatformCaps {
   os: string;
   session: string;

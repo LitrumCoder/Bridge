@@ -105,6 +105,21 @@ sealed interface BridgeEvent {
     }
 }
 
+sealed interface UiUpdateStatus {
+    data object Idle : UiUpdateStatus
+    data object Checking : UiUpdateStatus
+    data class UpToDate(val current: String) : UiUpdateStatus
+    data class Downloading(val version: String, val downloaded: Long, val total: Long?) : UiUpdateStatus
+    data class Ready(
+        val version: String,
+        val apkPath: String,
+        val sha256: String,
+        val notes: String = "",
+    ) : UiUpdateStatus
+
+    data class Error(val message: String) : UiUpdateStatus
+}
+
 data class UiAppState(
     val started: Boolean = false,
     val status: UiStatus = UiStatus(),
@@ -121,6 +136,9 @@ data class UiAppState(
     val hideName: Boolean = false,
     val confirmIncoming: Boolean = false,
     val autoSyncClipboardOnOpen: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val updateStatus: UiUpdateStatus = UiUpdateStatus.Idle,
+    val dismissedUpdateVersion: String? = null,
     val version: String = "0.1.0",
     val busy: Boolean = false,
     val error: String? = null,

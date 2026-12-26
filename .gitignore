@@ -6,6 +6,7 @@ node_modules/
 dist/
 /apps/desktop/src-tauri/target
 /apps/desktop/src-tauri/gen
+/apps/desktop/src-tauri/binaries
 /apps/desktop/dist-mock
 /apps/desktop/test-results
 /apps/desktop/playwright-report

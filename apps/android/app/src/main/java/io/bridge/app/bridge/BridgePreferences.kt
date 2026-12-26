@@ -38,6 +38,12 @@ class BridgePreferences(context: Context) {
             prefs.edit().putString(KEY_DOWNLOAD_TREE_URI, value).apply()
         }
 
+    var autoCheckUpdates: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "bridge_prefs"
         private const val KEY_DEVICE_NAME = "device_name"
@@ -45,5 +51,6 @@ class BridgePreferences(context: Context) {
         private const val KEY_CONFIRM_INCOMING = "confirm_incoming"
         private const val KEY_AUTO_CLIPBOARD = "auto_clipboard"
         private const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
     }
 }

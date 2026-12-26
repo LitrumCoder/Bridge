@@ -144,4 +144,17 @@ export const en: Dict = {
     saved: 'Settings saved',
     capabilities: 'Platform capabilities',
   },
+  updates: {
+    title: 'Updates',
+    currentVersion: 'Current version',
+    autoCheck: 'Check and download updates from GitHub on startup',
+    checkNow: 'Check now',
+    checking: 'Checking for updates…',
+    upToDate: 'You are on the latest version',
+    downloading: 'Downloading update',
+    ready: 'Update ready to install',
+    installAndRestart: 'Install & restart',
+    later: 'Later',
+    error: 'Update error',
+  },
 };

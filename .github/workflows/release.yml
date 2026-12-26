@@ -23,8 +23,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --prerelease --title "Bridge $TAG" --notes-file .github/release-notes.md
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            flags=(--title "Bridge $TAG" --notes-file .github/release-notes.md)
+            if [[ "$TAG" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" "${flags[@]}"
+          fi
 
   build:
     needs: create
@@ -59,15 +64,25 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf file
 
+      - name: Sync version from tag
+        run: node .github/scripts/sync-version.mjs "$TAG"
+
       - name: Daemon and CLI
         run: |
-          cargo build --release --locked -p bridge-daemon -p bridge-cli
+          cargo build --release -p bridge-daemon -p bridge-cli
           dir="bridge-$TAG-${{ matrix.name }}"
           mkdir "$dir"
           ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
           cp "target/release/bridged$ext" "target/release/bridge$ext" README.md THIRD_PARTY_NOTICES.md "$dir/"
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$dir.zip" "$dir"; else tar czf "$dir.tar.gz" "$dir"; fi
           gh release upload "$TAG" "$dir".* --clobber
+
+      - name: Stage bridged sidecar for desktop bundle
+        run: |
+          host_triple="$(rustc -vV | sed -n 's/^host: //p')"
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp "target/release/bridged$ext" "apps/desktop/src-tauri/binaries/bridged-${host_triple}$ext"
 
       - name: Desktop app
         working-directory: apps/desktop
@@ -83,7 +98,7 @@ jobs:
             [ -n "${!v:-}" ] || unset "$v"
           done
           npm ci
-          npx --yes @tauri-apps/cli@2 build
+          npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json
           shopt -s nullglob
           files=(src-tauri/target/release/bundle/{msi/*.msi,nsis/*.exe,deb/*.deb,rpm/*.rpm,appimage/*.AppImage,dmg/*.dmg})
           [ ${#files[@]} -gt 0 ] || { echo "no bundles"; exit 1; }
@@ -94,6 +109,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sync version from tag
+        run: node .github/scripts/sync-version.mjs "$TAG"
       - run: |
           rustup toolchain install
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -101,7 +121,7 @@ jobs:
       - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
         with:
           tool: cargo-ndk
-      - run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build --release --locked -p bridge-ffi
+      - run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build --release -p bridge-ffi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -111,10 +131,44 @@ jobs:
           gradle-version: 8.11.1
       - name: Android APK
         working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/bridge-release.jks"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets are not configured; APK will be signed with the debug keystore."
+            unset ANDROID_KEYSTORE_PATH
+          fi
           gradle assembleRelease
           shopt -s nullglob
           apks=(app/build/outputs/apk/release/*.apk)
           [ ${#apks[@]} -gt 0 ] || { echo "no android apk"; exit 1; }
           cp "${apks[0]}" "bridge-$TAG-android.apk"
           gh release upload "$TAG" "bridge-$TAG-android.apk" --clobber
+          rm -f "$RUNNER_TEMP/bridge-release.jks"
+
+  finalize:
+    needs: [build, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate SHA256SUMS and update.json
+        run: |
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets --skip-existing
+          node .github/scripts/make-update-manifest.mjs \
+            --tag "$TAG" \
+            --repo "${{ github.repository }}" \
+            --dir release-assets \
+            --notes-file .github/release-notes.md \
+            --out-manifest update.json \
+            --out-sums SHA256SUMS
+          gh release upload "$TAG" update.json SHA256SUMS --clobber

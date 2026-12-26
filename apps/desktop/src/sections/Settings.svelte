@@ -5,6 +5,7 @@
   import { daemon } from '../lib/daemon.svelte';
   import { setUiAutostart } from '../lib/ipc';
   import { type Lang, type Theme, settings } from '../lib/settings.svelte';
+  import { updater } from '../lib/updater.svelte';
   import type { DaemonSettings } from '../lib/types';
 
   const t = $derived(settings.t);
@@ -163,3 +164,44 @@
     </span>
   </div>
 {/if}
+
+<h2>{t.updates.title}</h2>
+<div class="card" data-testid="updates-card">
+  <div class="row" style="margin-bottom:8px">
+    <strong>{t.updates.currentVersion}:</strong>
+    <span class="muted">v{updater.version}</span>
+    <span style="flex:1"></span>
+    <button onclick={() => updater.checkNow()} disabled={updater.status.kind === 'checking' || updater.status.kind === 'downloading'} data-testid="check-updates">
+      {t.updates.checkNow}
+    </button>
+  </div>
+  <div class="row" style="margin-bottom:8px">
+    <label>
+      <input
+        type="checkbox"
+        checked={updater.autoUpdate}
+        onchange={(e) => updater.setAutoUpdate((e.currentTarget as HTMLInputElement).checked)}
+        data-testid="auto-update-toggle"
+      />
+      {t.updates.autoCheck}
+    </label>
+  </div>
+  <div class="row muted" data-testid="update-status-text">
+    {#if updater.status.kind === 'checking'}
+      {t.updates.checking}
+    {:else if updater.status.kind === 'upToDate'}
+      {t.updates.upToDate} (v{updater.status.current})
+    {:else if updater.status.kind === 'downloading'}
+      {t.updates.downloading} v{updater.status.version}
+      {#if updater.status.total}
+        ({Math.min(100, Math.round((updater.status.downloaded / updater.status.total) * 100))}%)
+      {/if}
+    {:else if updater.status.kind === 'ready'}
+      <span>{t.updates.ready}: v{updater.status.version}</span>
+      <span style="flex:1"></span>
+      <button class="primary" onclick={() => updater.install()}>{t.updates.installAndRestart}</button>
+    {:else if updater.status.kind === 'error'}
+      <span>{t.updates.error}: {updater.status.message}</span>
+    {/if}
+  </div>
+</div>

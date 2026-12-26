@@ -22,6 +22,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import io.bridge.app.model.AppTab
 import io.bridge.app.model.UiAppState
+import io.bridge.app.model.UiUpdateStatus
 import io.bridge.app.ui.screens.ClipboardScreen
 import io.bridge.app.ui.screens.DevicesScreen
 import io.bridge.app.ui.screens.FilesScreen
@@ -67,6 +69,9 @@ fun BridgeApp(
     onAutoSyncClipboardChanged: (Boolean) -> Unit,
     onDeviceNameChanged: (String) -> Unit,
     viewModel: BridgeViewModel,
+    onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onInstallUpdate: (UiUpdateStatus.Ready) -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(AppTab.Devices) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -140,6 +145,77 @@ fun BridgeApp(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            when (val upd = state.updateStatus) {
+                is UiUpdateStatus.Downloading -> {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("update_banner"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Downloading update v${upd.version}…",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            val total = upd.total
+                            if (total != null && total > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { (upd.downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+
+                is UiUpdateStatus.Ready -> {
+                    if (state.dismissedUpdateVersion != upd.version) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("update_banner"),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Update v${upd.version} is ready to install",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Row {
+                                    Button(
+                                        onClick = { onInstallUpdate(upd) },
+                                        modifier = Modifier.testTag("install_update_btn"),
+                                    ) {
+                                        Text("Install")
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(onClick = { viewModel.dismissUpdateBanner() }) {
+                                        Text("Later")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> Unit
+            }
+
             if (pendingOffer != null) {
                 val sizeLabel = Formatter.formatShortFileSize(context, pendingOffer.bytes)
                 Card(
@@ -236,6 +312,9 @@ fun BridgeApp(
                     onDeviceNameChanged = onDeviceNameChanged,
                     onSaveProfile = { name, auto -> viewModel.saveProfile(name, auto) },
                     onForgetProfile = { viewModel.forgetProfile(it) },
+                    onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onInstallUpdate = onInstallUpdate,
                 )
             }
         }

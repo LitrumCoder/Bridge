@@ -8,6 +8,7 @@ import io.bridge.app.model.MouseButtonKind
 import io.bridge.app.model.QrPreview
 import io.bridge.app.model.UiAppState
 import io.bridge.app.model.UiIncomingOffer
+import io.bridge.app.model.UiUpdateStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +19,7 @@ data class BridgeViewSettings(
     val hideName: Boolean = false,
     val confirmIncoming: Boolean = false,
     val autoSyncClipboardOnOpen: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
     val downloadTreeUri: String? = null,
 )
 
@@ -33,6 +35,7 @@ class BridgeViewModel(
             hideName = initialSettings.hideName,
             confirmIncoming = initialSettings.confirmIncoming,
             autoSyncClipboardOnOpen = initialSettings.autoSyncClipboardOnOpen,
+            autoCheckUpdates = initialSettings.autoCheckUpdates,
             downloadTreeUri = initialSettings.downloadTreeUri,
         ),
     )
@@ -369,6 +372,24 @@ class BridgeViewModel(
 
     fun showNotice(message: String) {
         _state.update { it.copy(notice = message) }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        _state.update { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    fun setUpdateStatus(status: UiUpdateStatus) {
+        _state.update { prev ->
+            val dismissed = if (status is UiUpdateStatus.Checking) null else prev.dismissedUpdateVersion
+            prev.copy(updateStatus = status, dismissedUpdateVersion = dismissed)
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _state.update { prev ->
+            val ready = prev.updateStatus as? UiUpdateStatus.Ready ?: return@update prev
+            prev.copy(dismissedUpdateVersion = ready.version)
+        }
     }
 
     private fun removePendingOffer(id: String) {

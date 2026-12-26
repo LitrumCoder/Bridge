@@ -19,11 +19,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import io.bridge.app.BuildConfig
 import io.bridge.app.bridge.BridgePreferences
 import io.bridge.app.bridge.BridgeRuntime
+import io.bridge.app.model.UiUpdateStatus
 import io.bridge.app.service.BridgeService
 import io.bridge.app.service.ShareStager
 import io.bridge.app.ui.theme.BridgeTheme
+import io.bridge.app.update.GitHubUpdater
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +81,7 @@ class MainActivity : ComponentActivity() {
                             hideName = prefs.hideName,
                             confirmIncoming = prefs.confirmIncoming,
                             autoSyncClipboardOnOpen = prefs.autoSyncClipboardOnOpen,
+                            autoCheckUpdates = prefs.autoCheckUpdates,
                             downloadTreeUri = prefs.downloadTreeUri,
                         ),
                     ) as T
@@ -90,6 +95,9 @@ class MainActivity : ComponentActivity() {
         }
 
         handleIntent(intent)
+        if (prefs.autoCheckUpdates) {
+            runUpdateCheck(silentErrors = true)
+        }
 
         setContent {
             BridgeTheme {
@@ -125,6 +133,12 @@ class MainActivity : ComponentActivity() {
                         prefs.deviceName = newName
                         viewModel.showNotice("Device name saved (takes effect on next service start)")
                     },
+                    onAutoCheckUpdatesChanged = { enabled ->
+                        prefs.autoCheckUpdates = enabled
+                        viewModel.setAutoCheckUpdates(enabled)
+                    },
+                    onCheckForUpdates = { runUpdateCheck(silentErrors = false) },
+                    onInstallUpdate = { ready -> installReadyUpdate(ready) },
                     viewModel = viewModel,
                 )
             }
@@ -155,6 +169,36 @@ class MainActivity : ComponentActivity() {
             if (text.isNotEmpty()) viewModel.pushClipboardText(text)
         } else {
             viewModel.showNotice("Clipboard is empty or marked sensitive")
+        }
+    }
+
+    private fun runUpdateCheck(silentErrors: Boolean) {
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                GitHubUpdater.checkAndDownload(
+                    context = applicationContext,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    silentErrors = silentErrors,
+                ) { status ->
+                    runOnUiThread { viewModel.setUpdateStatus(status) }
+                }
+            }
+        }
+    }
+
+    private fun installReadyUpdate(ready: UiUpdateStatus.Ready) {
+        val apkFile = File(ready.apkPath)
+        if (!apkFile.isFile) {
+            viewModel.setUpdateStatus(UiUpdateStatus.Error("Downloaded APK is missing"))
+            return
+        }
+        runCatching {
+            val started = GitHubUpdater.launchApkInstall(this, apkFile, ready.sha256)
+            if (!started) {
+                viewModel.showNotice("Allow installing updates from Bridge, then tap Install again")
+            }
+        }.onFailure { err ->
+            viewModel.setUpdateStatus(UiUpdateStatus.Error(err.message ?: "Cannot launch installer"))
         }
     }
 

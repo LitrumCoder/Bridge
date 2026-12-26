@@ -142,6 +142,19 @@ export const ru = {
     saved: 'Настройки сохранены',
     capabilities: 'Возможности платформы',
   },
+  updates: {
+    title: 'Обновления',
+    currentVersion: 'Текущая версия',
+    autoCheck: 'Проверять и скачивать обновления с GitHub при запуске',
+    checkNow: 'Проверить сейчас',
+    checking: 'Проверка обновлений…',
+    upToDate: 'Установлена последняя версия',
+    downloading: 'Загрузка обновления',
+    ready: 'Обновление готово к установке',
+    installAndRestart: 'Установить и перезапустить',
+    later: 'Позже',
+    error: 'Ошибка обновления',
+  },
 };
 
 export type Dict = typeof ru;

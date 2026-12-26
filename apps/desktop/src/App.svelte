@@ -5,6 +5,7 @@
   import { daemon } from './lib/daemon.svelte';
   import { call } from './lib/ipc';
   import { settings } from './lib/settings.svelte';
+  import { updater } from './lib/updater.svelte';
   import Devices from './sections/Devices.svelte';
   import Files from './sections/Files.svelte';
   import Layout from './sections/Layout.svelte';
@@ -19,8 +20,14 @@
   let fallbackTarget = $state('');
   const t = $derived(settings.t);
 
-  onMount(() => daemon.start());
-  onDestroy(() => daemon.stop());
+  onMount(() => {
+    daemon.start();
+    void updater.start();
+  });
+  onDestroy(() => {
+    daemon.stop();
+    updater.stop();
+  });
 
   const cursorText = $derived.by(() => {
     const c = daemon.cursor;
@@ -168,6 +175,25 @@
         >
           {t.fallback.captureArea}
         </button>
+      </div>
+    {/if}
+    {#if updater.status.kind === 'downloading'}
+      <div class="card row" data-testid="update-banner">
+        <strong>{t.updates.downloading} v{updater.status.version}</strong>
+        {#if updater.status.total}
+          <span class="muted">{Math.min(100, Math.round((updater.status.downloaded / updater.status.total) * 100))}%</span>
+        {/if}
+        <span style="flex:1"></span>
+        <span class="muted">{formatBytes(updater.status.downloaded)}</span>
+      </div>
+    {:else if updater.status.kind === 'ready' && updater.dismissedVersion !== updater.status.version}
+      <div class="card row" data-testid="update-banner">
+        <strong>{t.updates.ready}: v{updater.status.version}</strong>
+        <span style="flex:1"></span>
+        <button class="primary" onclick={() => updater.install()} data-testid="install-update">
+          {t.updates.installAndRestart}
+        </button>
+        <button onclick={() => updater.dismiss()} data-testid="dismiss-update">{t.updates.later}</button>
       </div>
     {/if}
     {#each daemon.pendingTransfers as tr (tr.id)}

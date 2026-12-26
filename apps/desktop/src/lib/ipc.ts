@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import type { Request, Response } from './types';
+import type { Request, Response, UpdateState } from './types';
 
 /** Sends one request to the daemon through the app's Rust side; errors become exceptions. */
 export async function call(request: Request): Promise<Response> {
@@ -33,4 +33,28 @@ export async function getUiAutostart(): Promise<boolean> {
 
 export async function setUiAutostart(enabled: boolean): Promise<void> {
   await invoke<void>('set_ui_autostart', { enabled });
+}
+
+export async function appVersion(): Promise<string> {
+  return invoke<string>('app_version');
+}
+
+export async function getUpdateStatus(): Promise<UpdateState> {
+  return invoke<UpdateState>('get_update_status');
+}
+
+export async function checkForUpdates(): Promise<UpdateState> {
+  return invoke<UpdateState>('check_for_updates');
+}
+
+export async function installUpdate(): Promise<void> {
+  await invoke<void>('install_update');
+}
+
+export async function getAutoUpdate(): Promise<boolean> {
+  return invoke<boolean>('get_auto_update');
+}
+
+export async function setAutoUpdate(enabled: boolean): Promise<void> {
+  await invoke<void>('set_auto_update', { enabled });
 }

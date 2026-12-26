@@ -97,6 +97,19 @@ cargo xtask bench-check
 - Десктоп-UI: `npm run check:licenses`, `npm run check`, `npx tsc --noEmit -p tsconfig.json`, `npm test`, `npm run e2e`, `tauri-driver`.
 - Android: JUnit/Compose unit tests и `connectedDebugAndroidTest` на эмуляторе.
 
+## Автообновления с GitHub
+
+Десктоп-приложение (вместе со встроенным `bridged`) и Android-клиент при запуске автоматически проверяют и скачивают новую версию из релизов GitHub (`https://github.com/LitrumCoder/Bridge/releases/latest/download/update.json`), без лимитов GitHub API:
+
+- строгая проверка HTTPS и allowlist доменов (`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) на каждом редиректе;
+- обязательная сверка `SHA-256` перед запуском установщика (битые `.part`-файлы удаляются);
+- автоматическая синхронизация версий из тега `vX.Y.Z` (`.github/scripts/sync-version.mjs`), включая монотонный `versionCode` на Android;
+- автоочистка кэша устаревших версий (`<cache>/bridge/updates/` / `cacheDir/updates/`);
+- на Windows перед установкой `bridged` мягко останавливается; на Linux `AppImage` заменяется атомарно с резервной копией `.bak`.
+
+Для обновления Android-APK поверх уже установленного приложения без переустановки добавьте в GitHub Secrets постоянный keystore:
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+
 ## Документация
 
 - [Архитектура и модель угроз](docs/ARCHITECTURE.md)
