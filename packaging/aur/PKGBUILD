@@ -1,0 +1,45 @@
+# Maintainer: Lytrum <116316417+LitrumCoder@users.noreply.github.com>
+pkgname=bridge-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Shared cursor, keyboard, clipboard, BLAKE3 files, MIDI, and Fleet Control across your LAN over QUIC"
+arch=('x86_64')
+url="https://litrumcoder.github.io/Bridge/"
+license=('custom:Bridge')
+depends=(
+  'alsa-lib'
+  'gtk3'
+  'libayatana-appindicator'
+  'openssl'
+  'webkit2gtk-4.1'
+)
+optdepends=(
+  'wireplumber: Fleet Control audio volume/mute via wpctl'
+  'playerctl: Fleet Control media playback commands'
+  'xdotool: Optional X11 helper tooling'
+)
+provides=('bridge')
+conflicts=('bridge')
+options=('!strip' '!emptydirs')
+source_x86_64=(
+  "Bridge_${pkgver}_amd64.deb::https://github.com/LitrumCoder/Bridge/releases/download/v${pkgver}/Bridge_${pkgver}_amd64.deb"
+  "bridge-v${pkgver}-linux-x64.tar.gz::https://github.com/LitrumCoder/Bridge/releases/download/v${pkgver}/bridge-v${pkgver}-linux-x64.tar.gz"
+)
+# Replace placeholder hashes with actual SHA-256 values from SHA256SUMS after tagging v0.2.0
+sha256sums_x86_64=(
+  '0000000000000000000000000000000000000000000000000000000000000000'
+  '0000000000000000000000000000000000000000000000000000000000000000'
+)
+
+package() {
+  # Extract desktop app bundle (bridge-app, sidecar bridged, icons, .desktop) from .deb
+  bsdtar -xf "${srcdir}/Bridge_${pkgver}_amd64.deb" -C "${srcdir}"
+  bsdtar -xf "${srcdir}/data.tar."* -C "${pkgdir}"
+
+  # Install bridge CLI binary and notices from CLI tarball
+  install -Dm755 "${srcdir}/bridge-v${pkgver}-linux-x64/bridge" "${pkgdir}/usr/bin/bridge"
+  install -Dm644 "${srcdir}/bridge-v${pkgver}-linux-x64/THIRD_PARTY_NOTICES.md" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.md"
+  install -Dm644 "${srcdir}/bridge-v${pkgver}-linux-x64/README.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

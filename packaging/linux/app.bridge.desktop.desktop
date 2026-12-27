@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Bridge
+Name[ru]=Bridge
+GenericName=Multi-Device LAN Workspace
+GenericName[ru]=Единое рабочее пространство в локальной сети
+Comment=Share cursor, keyboard, clipboard, files, MIDI, and Fleet Control over local QUIC
+Comment[ru]=Общий курсор, клавиатура, буфер обмена, файлы, MIDI и Пульт управления по локальному QUIC
+Exec=bridge-app %u
+Icon=app.bridge.desktop
+Terminal=false
+Categories=Utility;Network;
+Keywords=kvm;cursor;keyboard;clipboard;files;midi;lan;quic;wayland;
+MimeType=x-scheme-handler/bridge;
+StartupNotify=true
+StartupWMClass=bridge-app

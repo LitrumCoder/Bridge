@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: LitrumCoder.Bridge
+PackageVersion: 0.2.0
+PackageLocale: ru-RU
+Publisher: LitrumCoder
+PublisherUrl: https://github.com/LitrumCoder/Bridge
+PublisherSupportUrl: https://github.com/LitrumCoder/Bridge/issues
+PrivacyUrl: https://litrumcoder.github.io/Bridge/privacy.html
+Author: LitrumCoder
+PackageName: Bridge
+PackageUrl: https://litrumcoder.github.io/Bridge/
+License: Proprietary (бесплатно для 2 устройств, офлайн Ed25519 Pro/Team)
+LicenseUrl: https://litrumcoder.github.io/Bridge/terms.html
+Copyright: Copyright (c) 2026 LitrumCoder
+ShortDescription: Общий курсор, клавиатура, буфер обмена, передача файлов BLAKE3, сетевой MIDI и Пульт управления в локальной сети по QUIC.
+Description: |-
+  Bridge объединяет устройства на Windows, macOS, Linux и Android в одной локальной сети в единое рабочее пространство по зашифрованному QUIC без облачных серверов.
+  Поддерживает переход курсора с задержкой 72 мкс, редактор раскладки EDID в мм, буфер обмена с фильтром паролей, перетаскивание файлов с BLAKE3 и LEDBAT, сетевой MIDI, VPN-safe обнаружение с Доктором сети, Пульт управления Fleet Control и Wake-on-LAN.
+  Бесплатно навсегда для 2 устройств + 14 дней полного Pro Trial.
+Tags:
+  - kvm
+  - общий-курсор
+  - буфер-обмена
+  - передача-файлов
+  - midi
+  - wake-on-lan
+  - quic
+  - lan
+ReleaseNotes: |-
+  Релиз Bridge v0.2.0:
+  - Визуальный язык Sky, Honey & Ink (светлая тема Day Sky и тёмная Dusk Hive)
+  - Zero-Friction обнаружение (mDNS + UDP Beacon 47801, обход VPN-адаптеров, Happy Eyeballs, Доктор сети и 1-клик авто-починка Windows)
+  - Пульт управления Fleet Control (громкость, медиа, блокировка/сон, Open URL, Ping, Wake-on-LAN, локальная история буфера)
+  - Обновлённый автообновлятор с HTTP Range докачкой, ETag, каналами Stable/Beta и подписью Ed25519
+  - Честная модель Free (2 устройства навсегда) + 14-дневный Pro Trial + офлайн-лицензии Ed25519
+ReleaseNotesUrl: https://github.com/LitrumCoder/Bridge/releases/tag/v0.2.0
+ManifestType: locale
+ManifestVersion: 1.6.0

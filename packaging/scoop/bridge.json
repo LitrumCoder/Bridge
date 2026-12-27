@@ -1,0 +1,38 @@
+{
+  "version": "0.2.0",
+  "description": "Local-first multi-device workspace over QUIC: shared cursor, keyboard, clipboard, BLAKE3 file transfers, MIDI, and Fleet Control (CLI + daemon).",
+  "homepage": "https://litrumcoder.github.io/Bridge/",
+  "license": {
+    "identifier": "Freeware",
+    "url": "https://litrumcoder.github.io/Bridge/terms.html"
+  },
+  "notes": [
+    "Run 'bridged' to start the background daemon and 'bridge pair --show' to pair devices.",
+    "Run 'bridge diagnose --repair' if Windows Firewall blocks local LAN discovery (UDP 47800/47801)."
+  ],
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/LitrumCoder/Bridge/releases/download/v0.2.0/bridge-v0.2.0-windows-x64.zip",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "extract_dir": "bridge-v0.2.0-windows-x64"
+    }
+  },
+  "bin": [
+    "bridge.exe",
+    "bridged.exe"
+  ],
+  "checkver": {
+    "github": "https://github.com/LitrumCoder/Bridge"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/LitrumCoder/Bridge/releases/download/v$version/bridge-v$version-windows-x64.zip",
+        "extract_dir": "bridge-v$version-windows-x64",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS"
+        }
+      }
+    }
+  }
+}

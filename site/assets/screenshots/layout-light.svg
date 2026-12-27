@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" role="img" aria-label="Bridge Physical Screen Layout Editor (Day Sky)">
+  <defs>
+    <clipPath id="layoutClip">
+      <rect x="20" y="20" width="1080" height="660" rx="18"/>
+    </clipPath>
+    <pattern id="mmGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#CBE9F8" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1120" height="700" fill="#8EE0FF"/>
+  <rect x="28" y="28" width="1080" height="660" rx="18" fill="#16120F"/>
+  <g clip-path="url(#layoutClip)">
+    <rect x="20" y="20" width="1080" height="660" fill="#E9F8FF"/>
+    <rect x="20" y="20" width="1080" height="52" fill="#FFFDF5"/>
+    <line x1="20" y1="72" x2="1100" y2="72" stroke="#16120F" stroke-width="2"/>
+    <circle cx="48" cy="46" r="6.5" fill="#C93B2B" stroke="#16120F" stroke-width="1.6"/>
+    <circle cx="70" cy="46" r="6.5" fill="#F7C927" stroke="#16120F" stroke-width="1.6"/>
+    <circle cx="92" cy="46" r="6.5" fill="#1F8A4C" stroke="#16120F" stroke-width="1.6"/>
+    <text x="122" y="51" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#16120F">Bridge — Physical Screen Layout (EDID mm)</text>
+
+    <!-- Grid canvas -->
+    <rect x="48" y="98" width="1024" height="456" rx="16" fill="#FFFDF5" stroke="#16120F" stroke-width="2"/>
+    <rect x="50" y="100" width="1020" height="452" rx="14" fill="url(#mmGrid)"/>
+
+    <!-- Screen 1: Left Laptop 14" -->
+    <rect x="116" y="256" width="234" height="154" rx="14" fill="#16120F" transform="translate(4 4)"/>
+    <rect x="116" y="256" width="234" height="154" rx="14" fill="#FFF5D6" stroke="#16120F" stroke-width="2.5"/>
+    <text x="233" y="318" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="17" font-weight="800" fill="#16120F">MacBook Pro 14"</text>
+    <text x="233" y="344" text-anchor="middle" font-family="Consolas, monospace" font-size="12" fill="#4A3F37">302 × 196 mm · HiDPI</text>
+    <rect x="175" y="362" width="116" height="24" rx="12" fill="#FCE5B8" stroke="#16120F" stroke-width="1.4"/>
+    <text x="233" y="378" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#16120F">macOS · Edge R</text>
+
+    <!-- Screen 2: Center 27" 4K Desktop -->
+    <rect x="372" y="176" width="388" height="234" rx="16" fill="#16120F" transform="translate(4 4)"/>
+    <rect x="372" y="176" width="388" height="234" rx="16" fill="#F7C927" stroke="#16120F" stroke-width="2.8"/>
+    <rect x="386" y="190" width="360" height="206" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.8"/>
+    <text x="566" y="268" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="21" font-weight="800" fill="#16120F">Main PC · 27" 4K</text>
+    <text x="566" y="298" text-anchor="middle" font-family="Consolas, monospace" font-size="13" fill="#4A3F37">597 × 336 mm · Windows 11 (This PC)</text>
+    <rect x="492" y="318" width="148" height="28" rx="14" fill="#E9F8FF" stroke="#16120F" stroke-width="1.5"/>
+    <text x="566" y="336" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#1F8A4C">Primary Host</text>
+
+    <!-- Screen 3: Right Linux Monitor + Android Phone below -->
+    <rect x="782" y="206" width="232" height="190" rx="14" fill="#16120F" transform="translate(4 4)"/>
+    <rect x="782" y="206" width="232" height="190" rx="14" fill="#FFF5D6" stroke="#16120F" stroke-width="2.5"/>
+    <text x="898" y="284" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#16120F">Linux 24" IPS</text>
+    <text x="898" y="310" text-anchor="middle" font-family="Consolas, monospace" font-size="12" fill="#4A3F37">527 × 296 mm · Wayland</text>
+
+    <rect x="854" y="418" width="88" height="114" rx="14" fill="#16120F" transform="translate(3 3)"/>
+    <rect x="854" y="418" width="88" height="114" rx="14" fill="#E9F8FF" stroke="#16120F" stroke-width="2"/>
+    <text x="898" y="472" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#16120F">Android</text>
+    <text x="898" y="492" text-anchor="middle" font-family="Consolas, monospace" font-size="10" fill="#4A3F37">Touchpad</text>
+
+    <!-- Golden dashed cursor flight path across boundaries -->
+    <path d="M262 308 C320 264, 412 246, 514 282 C626 322, 742 292, 858 262" fill="none" stroke="#C45724" stroke-width="3.5" stroke-dasharray="9 7" stroke-linecap="round"/>
+    <!-- Seam highlight glows -->
+    <line x1="361" y1="262" x2="361" y2="404" stroke="#1F8A4C" stroke-width="4" stroke-linecap="round"/>
+    <line x1="771" y1="212" x2="771" y2="390" stroke="#1F8A4C" stroke-width="4" stroke-linecap="round"/>
+    <!-- Cursor arrow mid-crossing -->
+    <polygon points="764,274 786,282 773,288 769,301" fill="#F7C927" stroke="#16120F" stroke-width="2" stroke-linejoin="round"/>
+
+    <!-- Bottom Controls Bar -->
+    <rect x="48" y="574" width="1024" height="78" rx="14" fill="#FFFDF5" stroke="#16120F" stroke-width="2"/>
+    <text x="74" y="608" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="800" fill="#16120F">Physical Edge Alignment: ON (EDID Auto-Read)</text>
+    <text x="74" y="632" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#4A3F37">No vertical jumps between 4K 27" and 14" Retina · Shake-to-locate &amp; keyboard layout sync enabled</text>
+    <rect x="894" y="594" width="154" height="38" rx="10" fill="#16120F" transform="translate(2 2)"/>
+    <rect x="894" y="594" width="154" height="38" rx="10" fill="#F7C927" stroke="#16120F" stroke-width="1.8"/>
+    <text x="971" y="618" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#16120F">Apply Layout</text>
+  </g>
+  <rect x="20" y="20" width="1080" height="660" rx="18" fill="none" stroke="#16120F" stroke-width="3"/>
+</svg>
