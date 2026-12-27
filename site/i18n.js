@@ -120,6 +120,7 @@ export const I18N = {
     "pricing.eyebrow": "Честная монетизация без тёмных паттернов",
     "pricing.title": "Free навсегда для двух устройств. Pro — для полноценного парка.",
     "pricing.lead": "Мы не блокируем базовые функции и не требуем привязывать карту ради теста. Попробуйте все возможности Pro 14 дней бесплатно и решите сами.",
+    "pricing.trialBadge": "14 дн. Trial",
     "pricing.trialTitle": "14-дневный Pro Trial включается автоматически при первом запуске",
     "pricing.trialDesc": "Без аккаунта, без карты и без автосписаний. Через 14 дней приложение мягко перейдёт на бесплатный тариф Free — два ваших устройства продолжат работать без ограничений по базовым функциям.",
     "pricing.trialCta": "Скачать и попробовать",
@@ -158,6 +159,7 @@ export const I18N = {
     "pricing.team.cta": "Оформить Team",
 
     // Comparison table
+    "compare.scrollHint": "Проведите влево, чтобы увидеть все тарифы",
     "compare.col.feature": "Возможность",
     "compare.col.free": "Free (навсегда)",
     "compare.col.pro": "Pro / Pro Trial (14 дн.)",
@@ -394,6 +396,7 @@ export const I18N = {
     "pricing.eyebrow": "Fair Pricing, Zero Dark Patterns",
     "pricing.title": "Free forever for two devices. Pro unlocks your entire desk.",
     "pricing.lead": "No crippled core features, no forced accounts, and no credit card for the trial. Test full Pro for 14 days on your own LAN and decide.",
+    "pricing.trialBadge": "14d Trial",
     "pricing.trialTitle": "14-day Pro Trial activates automatically on first launch",
     "pricing.trialDesc": "No account, no card, no surprise charges. After 14 days Bridge gently steps down to Free — your 2-device setup keeps working permanently.",
     "pricing.trialCta": "Download & Try Free",
@@ -432,6 +435,7 @@ export const I18N = {
     "pricing.team.cta": "Get Team License",
 
     // Comparison table
+    "compare.scrollHint": "Swipe left to compare all tiers",
     "compare.col.feature": "Capability",
     "compare.col.free": "Free (Forever)",
     "compare.col.pro": "Pro / Pro Trial (14d)",
