@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.bridge.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary=https://litrumcoder.github.io/Bridge/terms.html</project_license>
+
+  <name>Bridge</name>
+  <summary>One cursor, clipboard, files, MIDI, and Fleet Control across your LAN</summary>
+  <summary xml:lang="ru">Общий курсор, буфер обмена, файлы, MIDI и Пульт управления в локальной сети</summary>
+
+  <developer id="io.github.litrumcoder">
+    <name>LitrumCoder</name>
+  </developer>
+
+  <description>
+    <p>
+      Bridge connects Windows, macOS, Linux (X11 and Wayland), and Android devices on your local
+      network into a single seamless workspace over direct mutual-TLS QUIC with zero cloud relays.
+    </p>
+    <p xml:lang="ru">
+      Bridge объединяет устройства на Windows, macOS, Linux (X11 и Wayland) и Android в локальной
+      сети в единое рабочее пространство по прямому зашифрованному QUIC без облачных серверов.
+    </p>
+    <ul>
+      <li>Sub-millisecond QUIC cursor and keyboard sharing (72 µs median loopback) with EDID physical screen layout</li>
+      <li>Clipboard sync with password-manager exclusion and native Wayland data-control support</li>
+      <li>Resumable drag-and-drop and file transfers verified by BLAKE3 over a lag-free LEDBAT bulk channel</li>
+      <li>Fleet Control deck (volume, media, lock/sleep, Open URL, Ping, Wake-on-LAN) and low-latency network MIDI</li>
+      <li>VPN-safe LAN discovery (mDNS + UDP Beacon 47801), Happy Eyeballs, and built-in Network Doctor</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">app.bridge.desktop.desktop</launchable>
+
+  <url type="homepage">https://litrumcoder.github.io/Bridge/</url>
+  <url type="bugtracker">https://github.com/LitrumCoder/Bridge/issues</url>
+  <url type="vcs-browser">https://github.com/LitrumCoder/Bridge</url>
+  <url type="donation">https://github.com/sponsors/LitrumCoder</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Fleet Control deck in Day Sky theme</caption>
+      <caption xml:lang="ru">Пульт управления Fleet Control в дневной теме Day Sky</caption>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/desktop-light.svg</image>
+    </screenshot>
+    <screenshot>
+      <caption>Physical millimeter screen layout editor</caption>
+      <caption xml:lang="ru">Редактор физической раскладки экранов в мм</caption>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/layout-light.svg</image>
+    </screenshot>
+    <screenshot>
+      <caption>Network Doctor VPN-safe diagnostics</caption>
+      <caption xml:lang="ru">Доктор сети и диагностика с обходом VPN</caption>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/network-light.svg</image>
+    </screenshot>
+    <screenshot>
+      <caption>Dusk Hive dark theme with LEDBAT transfers and MIDI</caption>
+      <caption xml:lang="ru">Тёмная тема Dusk Hive: передачи LEDBAT и сетевой MIDI</caption>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/desktop-dark.svg</image>
+    </screenshot>
+  </screenshots>
+
+  <categories>
+    <category>Utility</category>
+    <category>Network</category>
+  </categories>
+
+  <keywords>
+    <keyword>kvm</keyword>
+    <keyword>mouse</keyword>
+    <keyword>keyboard</keyword>
+    <keyword>clipboard</keyword>
+    <keyword>quic</keyword>
+    <keyword>midi</keyword>
+    <keyword>wayland</keyword>
+    <keyword>wake-on-lan</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.2.0" date="2026-12-27">
+      <url type="details">https://github.com/LitrumCoder/Bridge/releases/tag/v0.2.0</url>
+      <description>
+        <p>Bridge v0.2.0: Sky, Honey &amp; Ink UI, Zero-Friction VPN-safe LAN discovery and Network Doctor, Fleet Control + Wake-on-LAN, Range/Ed25519 auto-updater, and offline Ed25519 licensing.</p>
+      </description>
+    </release>
+  </releases>
+</component>

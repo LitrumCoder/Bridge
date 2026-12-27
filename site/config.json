@@ -1,0 +1,65 @@
+{
+  "version": "0.2.0",
+  "tag": "v0.2.0",
+  "releaseDate": "2026-12-27",
+  "pricing": {
+    "trialDays": 14,
+    "free": {
+      "priceUsd": 0,
+      "priceRub": 0,
+      "maxDevices": 2
+    },
+    "pro": {
+      "priceUsd": 29,
+      "priceRub": 2490,
+      "annualUsd": 15,
+      "annualRub": 1290
+    },
+    "team": {
+      "priceUsd": 99,
+      "priceRub": 8900,
+      "minDevices": 10
+    }
+  },
+  "checkout": {
+    "lemonSqueezy": "https://bridge-app.lemonsqueezy.com/checkout/buy/REPLACE_WITH_PRO_VARIANT_ID",
+    "lemonSqueezyTeam": "https://bridge-app.lemonsqueezy.com/checkout/buy/REPLACE_WITH_TEAM_VARIANT_ID",
+    "gumroad": "https://litrumcoder.gumroad.com/l/bridge-pro",
+    "boosty": "https://boosty.to/litrumcoder/posts/REPLACE_WITH_BRIDGE_PRO_POST",
+    "paddle": "https://pay.paddle.io/checkout/REPLACE_WITH_BRIDGE_PRO_PRICE_ID"
+  },
+  "links": {
+    "site": "https://litrumcoder.github.io/Bridge/",
+    "github": "https://github.com/LitrumCoder/Bridge",
+    "releases": "https://github.com/LitrumCoder/Bridge/releases/latest",
+    "releaseTag": "https://github.com/LitrumCoder/Bridge/releases/tag/v0.2.0",
+    "sponsors": "https://github.com/sponsors/LitrumCoder",
+    "issues": "https://github.com/LitrumCoder/Bridge/issues",
+    "docs": "https://github.com/LitrumCoder/Bridge/tree/main/docs",
+    "downloads": {
+      "windows": "https://github.com/LitrumCoder/Bridge/releases/latest",
+      "macos": "https://github.com/LitrumCoder/Bridge/releases/latest",
+      "linux": "https://github.com/LitrumCoder/Bridge/releases/latest",
+      "android": "https://github.com/LitrumCoder/Bridge/releases/latest",
+      "cli": "https://github.com/LitrumCoder/Bridge/releases/latest"
+    },
+    "artifacts": {
+      "windows": "Bridge_0.2.0_x64-setup.exe",
+      "macos": "Bridge_0.2.0_aarch64.dmg",
+      "linux": "Bridge_0.2.0_amd64.AppImage",
+      "android": "bridge-v0.2.0-android.apk",
+      "cli": "bridge-v0.2.0-windows-x64.zip"
+    }
+  },
+  "contact": {
+    "publisher": "LitrumCoder",
+    "email": "support@bridge.app",
+    "securityEmail": "security@bridge.app"
+  },
+  "screenshots": {
+    "fleet": "assets/screenshots/desktop-light.svg",
+    "layout": "assets/screenshots/layout-light.svg",
+    "doctor": "assets/screenshots/network-light.svg",
+    "dark": "assets/screenshots/desktop-dark.svg"
+  }
+}

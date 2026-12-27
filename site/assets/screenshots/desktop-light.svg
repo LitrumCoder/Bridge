@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" role="img" aria-label="Bridge Desktop Fleet Control (Day Sky)">
+  <defs>
+    <clipPath id="winClip">
+      <rect x="20" y="20" width="1080" height="660" rx="18"/>
+    </clipPath>
+  </defs>
+  <!-- Airy Sky outer backdrop -->
+  <rect width="1120" height="700" fill="#8EE0FF"/>
+  <!-- Decorative warm clouds behind window -->
+  <path d="M-10 610c28-32 76-34 114-12 24-28 74-26 98 4 30-10 66 8 72 38H-10z" fill="#FCE5B8" opacity="0.75"/>
+  <path d="M840 72c22-28 68-30 96-10 24-22 66-20 88 8 28-6 58 10 64 36H830z" fill="#FFF5D6" opacity="0.8"/>
+
+  <!-- Tactile ink drop shadow -->
+  <rect x="28" y="28" width="1080" height="660" rx="18" fill="#16120F"/>
+  <!-- Main window frame -->
+  <g clip-path="url(#winClip)">
+    <rect x="20" y="20" width="1080" height="660" fill="#E9F8FF"/>
+    <!-- Titlebar -->
+    <rect x="20" y="20" width="1080" height="52" fill="#FFFDF5"/>
+    <line x1="20" y1="72" x2="1100" y2="72" stroke="#16120F" stroke-width="2"/>
+    <!-- Window dots -->
+    <circle cx="48" cy="46" r="6.5" fill="#C93B2B" stroke="#16120F" stroke-width="1.6"/>
+    <circle cx="70" cy="46" r="6.5" fill="#F7C927" stroke="#16120F" stroke-width="1.6"/>
+    <circle cx="92" cy="46" r="6.5" fill="#1F8A4C" stroke="#16120F" stroke-width="1.6"/>
+    <!-- Brand title -->
+    <text x="122" y="51" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#16120F">Bridge</text>
+    <rect x="184" y="34" width="60" height="24" rx="12" fill="#F7C927" stroke="#16120F" stroke-width="1.6"/>
+    <text x="214" y="50" text-anchor="middle" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#16120F">v0.2.0</text>
+    <!-- Status badges in header -->
+    <rect x="760" y="33" width="154" height="26" rx="13" fill="#FFF5D6" stroke="#16120F" stroke-width="1.6"/>
+    <circle cx="776" cy="46" r="5" fill="#1F8A4C"/>
+    <text x="789" y="50" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">LAN: 3 online</text>
+    <rect x="926" y="33" width="154" height="26" rx="13" fill="#FCE5B8" stroke="#16120F" stroke-width="1.6"/>
+    <text x="1003" y="50" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Pro Trial · 14d</text>
+
+    <!-- Left Sidebar -->
+    <rect x="20" y="72" width="220" height="608" fill="#FFFDF5"/>
+    <line x1="240" y1="72" x2="240" y2="680" stroke="#16120F" stroke-width="2"/>
+    <!-- Active nav item: Fleet Control -->
+    <rect x="38" y="96" width="184" height="44" rx="12" fill="#16120F" transform="translate(2 2)"/>
+    <rect x="38" y="96" width="184" height="44" rx="12" fill="#F7C927" stroke="#16120F" stroke-width="2"/>
+    <text x="58" y="123" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="800" fill="#16120F">Fleet Control</text>
+    <!-- Other nav items -->
+    <rect x="38" y="154" width="184" height="40" rx="10" fill="#FFF5D6" stroke="#16120F" stroke-width="1.5"/>
+    <text x="58" y="179" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#16120F">Devices &amp; Pair</text>
+    <rect x="38" y="206" width="184" height="40" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="58" y="231" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#16120F">Screen Layout</text>
+    <rect x="38" y="258" width="184" height="40" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="58" y="283" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#16120F">Clipboard &amp; Files</text>
+    <rect x="38" y="310" width="184" height="40" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="58" y="335" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#16120F">Network Doctor</text>
+    <rect x="38" y="362" width="184" height="40" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="58" y="387" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#16120F">MIDI &amp; Settings</text>
+
+    <!-- Bottom sidebar comic tip bubble -->
+    <rect x="38" y="544" width="184" height="112" rx="14" fill="#FFF5D6" stroke="#16120F" stroke-width="1.8"/>
+    <text x="54" y="572" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#C45724">ZERO CLOUD</text>
+    <text x="54" y="594" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#16120F">Direct QUIC mTLS</text>
+    <text x="54" y="612" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#1F8A4C">RTT p50: 0.42 ms</text>
+    <text x="54" y="634" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#4A3F37">Ctrl+Alt+P to pause</text>
+
+    <!-- Main Workspace Area -->
+    <text x="272" y="114" font-family="Segoe UI, system-ui, sans-serif" font-size="24" font-weight="800" fill="#16120F">Fleet Control Deck</text>
+    <text x="272" y="138" font-family="Segoe UI, system-ui, sans-serif" font-size="13" fill="#4A3F37">Instant audio, media, lock, Open URL &amp; Wake-on-LAN across your trusted devices.</text>
+
+    <!-- Quick Action Toolbar -->
+    <rect x="786" y="96" width="136" height="36" rx="10" fill="#16120F" transform="translate(2 2)"/>
+    <rect x="786" y="96" width="136" height="36" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.8"/>
+    <text x="854" y="119" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700" fill="#16120F">Mute All</text>
+    <rect x="936" y="96" width="136" height="36" rx="10" fill="#16120F" transform="translate(2 2)"/>
+    <rect x="936" y="96" width="136" height="36" rx="10" fill="#F7C927" stroke="#16120F" stroke-width="1.8"/>
+    <text x="1004" y="119" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#16120F">Lock All</text>
+
+    <!-- Device Card 1: MacBook Pro -->
+    <rect x="272" y="162" width="388" height="226" rx="16" fill="#16120F" transform="translate(3 3)"/>
+    <rect x="272" y="162" width="388" height="226" rx="16" fill="#FFFDF5" stroke="#16120F" stroke-width="2"/>
+    <circle cx="298" cy="192" r="6" fill="#1F8A4C"/>
+    <text x="314" y="197" font-family="Segoe UI, system-ui, sans-serif" font-size="17" font-weight="800" fill="#16120F">MacBook Pro 14</text>
+    <rect x="540" y="178" width="102" height="24" rx="12" fill="#E9F8FF" stroke="#16120F" stroke-width="1.4"/>
+    <text x="591" y="194" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#16120F">84% · 0.3 ms</text>
+    <text x="294" y="220" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#4A3F37">macOS 15 · Wi-Fi 6 · Control allowed</text>
+    <!-- Volume slider -->
+    <text x="294" y="254" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Volume</text>
+    <text x="638" y="254" text-anchor="end" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#16120F">72%</text>
+    <rect x="294" y="264" width="344" height="12" rx="6" fill="#E9F8FF" stroke="#16120F" stroke-width="1.5"/>
+    <rect x="294" y="264" width="248" height="12" rx="6" fill="#F7C927" stroke="#16120F" stroke-width="1.5"/>
+    <circle cx="542" cy="270" r="9" fill="#FFFDF5" stroke="#16120F" stroke-width="2"/>
+    <!-- Media & Command buttons -->
+    <rect x="294" y="294" width="76" height="32" rx="8" fill="#FFF5D6" stroke="#16120F" stroke-width="1.6"/>
+    <text x="332" y="315" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Play/Pause</text>
+    <rect x="380" y="294" width="76" height="32" rx="8" fill="#FFF5D6" stroke="#16120F" stroke-width="1.6"/>
+    <text x="418" y="315" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Next</text>
+    <rect x="466" y="294" width="80" height="32" rx="8" fill="#FCE5B8" stroke="#16120F" stroke-width="1.6"/>
+    <text x="506" y="315" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Open URL</text>
+    <rect x="556" y="294" width="82" height="32" rx="8" fill="#FFFDF5" stroke="#16120F" stroke-width="1.6"/>
+    <text x="597" y="315" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#C45724">Lock</text>
+    <text x="294" y="366" font-family="Consolas, monospace" font-size="11" fill="#1F8A4C">✓ Cursor + Clipboard + Files + MIDI active</text>
+
+    <!-- Device Card 2: Studio Linux Workstation (Sleeping -> Wake-on-LAN) -->
+    <rect x="684" y="162" width="388" height="226" rx="16" fill="#16120F" transform="translate(3 3)"/>
+    <rect x="684" y="162" width="388" height="226" rx="16" fill="#FFF5D6" stroke="#16120F" stroke-width="2"/>
+    <circle cx="710" cy="192" r="6" fill="#C45724"/>
+    <text x="726" y="197" font-family="Segoe UI, system-ui, sans-serif" font-size="17" font-weight="800" fill="#16120F">Studio Workstation</text>
+    <rect x="960" y="178" width="92" height="24" rx="12" fill="#FCE5B8" stroke="#16120F" stroke-width="1.4"/>
+    <text x="1006" y="194" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#C45724">Sleeping</text>
+    <text x="706" y="220" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#4A3F37">Arch Linux (Wayland) · MAC 90:2B:34:A1:C8:0E</text>
+    <!-- Wake-on-LAN Hero Button -->
+    <rect x="706" y="252" width="344" height="48" rx="12" fill="#16120F" transform="translate(2 2)"/>
+    <rect x="706" y="252" width="344" height="48" rx="12" fill="#F7C927" stroke="#16120F" stroke-width="2"/>
+    <text x="878" y="282" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="15" font-weight="800" fill="#16120F">Wake-on-LAN (Magic Packet)</text>
+    <text x="706" y="330" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#4A3F37">Saved LAN MAC verified during SPAKE2 pairing.</text>
+    <text x="706" y="352" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#4A3F37">Auto-reconnects via Happy Eyeballs once awake.</text>
+
+    <!-- Bottom Wide Card: Pixel Android + Opt-In Clipboard History -->
+    <rect x="272" y="410" width="800" height="246" rx="16" fill="#16120F" transform="translate(3 3)"/>
+    <rect x="272" y="410" width="800" height="246" rx="16" fill="#FFFDF5" stroke="#16120F" stroke-width="2"/>
+    <text x="296" y="444" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#16120F">Opt-In Clipboard History (Local Only · Passwords Filtered)</text>
+    <rect x="922" y="424" width="128" height="28" rx="14" fill="#E9F8FF" stroke="#16120F" stroke-width="1.5"/>
+    <text x="986" y="442" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#1F8A4C">Shield: Active</text>
+
+    <!-- History Row 1 -->
+    <rect x="296" y="464" width="752" height="48" rx="10" fill="#FFF5D6" stroke="#16120F" stroke-width="1.5"/>
+    <text x="314" y="493" font-family="Consolas, monospace" font-size="13" fill="#16120F">cargo test --workspace --locked</text>
+    <text x="916" y="492" text-anchor="end" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#4A3F37">From MacBook · 12s ago</text>
+    <rect x="932" y="474" width="102" height="28" rx="8" fill="#F7C927" stroke="#16120F" stroke-width="1.5"/>
+    <text x="983" y="492" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Restore</text>
+
+    <!-- History Row 2 -->
+    <rect x="296" y="524" width="752" height="48" rx="10" fill="#E9F8FF" stroke="#16120F" stroke-width="1.5"/>
+    <text x="314" y="553" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600" fill="#16120F">design-export-v020.png (1.8 MiB · BLAKE3 verified)</text>
+    <text x="916" y="552" text-anchor="end" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#4A3F37">From Pixel 9 · 2m ago</text>
+    <rect x="932" y="534" width="102" height="28" rx="8" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="983" y="552" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Restore</text>
+
+    <!-- History Row 3 -->
+    <rect x="296" y="584" width="752" height="48" rx="10" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="314" y="613" font-family="Consolas, monospace" font-size="13" fill="#4A3F37">https://github.com/LitrumCoder/Bridge/releases/latest</text>
+    <text x="916" y="612" text-anchor="end" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#4A3F37">Local PC · 6m ago</text>
+    <rect x="932" y="594" width="102" height="28" rx="8" fill="#FFFDF5" stroke="#16120F" stroke-width="1.5"/>
+    <text x="983" y="612" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#16120F">Open</text>
+  </g>
+  <rect x="20" y="20" width="1080" height="660" rx="18" fill="none" stroke="#16120F" stroke-width="3"/>
+</svg>

@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" role="img" aria-label="Bridge Desktop Dusk Hive Dark Theme">
+  <defs>
+    <clipPath id="darkWinClip">
+      <rect x="20" y="20" width="1080" height="660" rx="18"/>
+    </clipPath>
+  </defs>
+  <!-- Dusk Hive Outer Sky -->
+  <rect width="1120" height="700" fill="#0E1622"/>
+  <circle cx="960" cy="70" r="3" fill="#F7C927"/>
+  <circle cx="1010" cy="110" r="2" fill="#FFF8E7"/>
+  <circle cx="130" cy="60" r="2.5" fill="#E8A87C"/>
+  <!-- Deep shadow -->
+  <rect x="28" y="28" width="1080" height="660" rx="18" fill="#05080E"/>
+  <g clip-path="url(#darkWinClip)">
+    <rect x="20" y="20" width="1080" height="660" fill="#121B28"/>
+    <!-- Titlebar -->
+    <rect x="20" y="20" width="1080" height="52" fill="#1A2434"/>
+    <line x1="20" y1="72" x2="1100" y2="72" stroke="#33455E" stroke-width="2"/>
+    <circle cx="48" cy="46" r="6.5" fill="#F06454"/>
+    <circle cx="70" cy="46" r="6.5" fill="#F7C927"/>
+    <circle cx="92" cy="46" r="6.5" fill="#3AC275"/>
+    <text x="122" y="51" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#FFF8E7">Bridge</text>
+    <rect x="184" y="34" width="60" height="24" rx="12" fill="#F7C927"/>
+    <text x="214" y="50" text-anchor="middle" font-family="Consolas, monospace" font-size="12" font-weight="800" fill="#16120F">v0.2.0</text>
+    <rect x="854" y="33" width="222" height="26" rx="13" fill="#233146" stroke="#33455E" stroke-width="1.5"/>
+    <text x="965" y="50" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#E8A87C">Dusk Hive · Pro Active</text>
+
+    <!-- Sidebar -->
+    <rect x="20" y="72" width="220" height="608" fill="#162030"/>
+    <line x1="240" y1="72" x2="240" y2="680" stroke="#33455E" stroke-width="2"/>
+    <rect x="38" y="96" width="184" height="40" rx="10" fill="#1A2434" stroke="#33455E" stroke-width="1.5"/>
+    <text x="58" y="121" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#C8D6E8">Fleet Control</text>
+    <rect x="38" y="148" width="184" height="40" rx="10" fill="#1A2434" stroke="#33455E" stroke-width="1.5"/>
+    <text x="58" y="173" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#C8D6E8">Devices &amp; Pair</text>
+    <rect x="38" y="200" width="184" height="44" rx="12" fill="#F7C927"/>
+    <text x="58" y="227" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="800" fill="#16120F">Files &amp; MIDI</text>
+    <rect x="38" y="256" width="184" height="40" rx="10" fill="#1A2434" stroke="#33455E" stroke-width="1.5"/>
+    <text x="58" y="281" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#C8D6E8">Network Doctor</text>
+
+    <!-- Main Panel -->
+    <text x="272" y="114" font-family="Segoe UI, system-ui, sans-serif" font-size="24" font-weight="800" fill="#FFF8E7">LEDBAT Transfers &amp; Low-Latency MIDI</text>
+    <text x="272" y="138" font-family="Segoe UI, system-ui, sans-serif" font-size="13" fill="#9BB0C9">Separate QUIC bulk channel keeps mouse &amp; MIDI jitter-free while moving gigabytes.</text>
+
+    <!-- Active File Transfer Card -->
+    <rect x="272" y="164" width="800" height="218" rx="16" fill="#1A2434" stroke="#33455E" stroke-width="2"/>
+    <text x="298" y="198" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#FFF8E7">project-stems-24bit.zip</text>
+    <rect x="912" y="178" width="136" height="26" rx="13" fill="#213A2F" stroke="#3AC275" stroke-width="1.4"/>
+    <text x="980" y="195" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#3AC275">BLAKE3 · Resume</text>
+    <text x="298" y="224" font-family="Consolas, monospace" font-size="12" fill="#E8A87C">Workstation → MacBook Pro · 1.42 / 2.10 GiB · 94.6 MiB/s</text>
+    <!-- Progress track -->
+    <rect x="298" y="244" width="750" height="18" rx="9" fill="#0E1622" stroke="#33455E" stroke-width="1.5"/>
+    <rect x="298" y="244" width="510" height="18" rx="9" fill="#F7C927"/>
+    <!-- Live LEDBAT Telemetry Pills -->
+    <rect x="298" y="286" width="234" height="72" rx="12" fill="#121B28" stroke="#33455E" stroke-width="1.5"/>
+    <text x="316" y="312" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#9BB0C9">CURSOR INPUT LATENCY</text>
+    <text x="316" y="340" font-family="Consolas, monospace" font-size="22" font-weight="800" fill="#F7C927">72 µs</text>
+    <rect x="552" y="286" width="234" height="72" rx="12" fill="#121B28" stroke="#33455E" stroke-width="1.5"/>
+    <text x="570" y="312" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#9BB0C9">LEDBAT QUEUE DELAY</text>
+    <text x="570" y="340" font-family="Consolas, monospace" font-size="22" font-weight="800" fill="#3AC275">+2.6 ms</text>
+    <rect x="806" y="286" width="242" height="72" rx="12" fill="#121B28" stroke="#33455E" stroke-width="1.5"/>
+    <text x="824" y="312" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#9BB0C9">ENCRYPTION</text>
+    <text x="824" y="340" font-family="Consolas, monospace" font-size="18" font-weight="800" fill="#E8A87C">TLS 1.3 mTLS</text>
+
+    <!-- MIDI Routing Card -->
+    <rect x="272" y="406" width="800" height="248" rx="16" fill="#1A2434" stroke="#33455E" stroke-width="2"/>
+    <text x="298" y="440" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="800" fill="#FFF8E7">Network MIDI Routing (Adaptive 3 ms Jitter Buffer)</text>
+    <rect x="298" y="462" width="352" height="164" rx="12" fill="#121B28" stroke="#33455E" stroke-width="1.5"/>
+    <text x="318" y="492" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700" fill="#F7C927">Arturia KeyLab 61 → MacBook CoreMIDI</text>
+    <text x="318" y="518" font-family="Consolas, monospace" font-size="12" fill="#C8D6E8">Clock Sync: p50 3.18 ms · 0 stuck notes</text>
+    <!-- Mini piano keys illustration -->
+    <g transform="translate(318 542)">
+      <rect x="0" y="0" width="26" height="62" rx="3" fill="#FFF8E7" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="28" y="0" width="26" height="62" rx="3" fill="#F7C927" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="56" y="0" width="26" height="62" rx="3" fill="#FFF8E7" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="84" y="0" width="26" height="62" rx="3" fill="#FFF8E7" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="112" y="0" width="26" height="62" rx="3" fill="#F7C927" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="140" y="0" width="26" height="62" rx="3" fill="#FFF8E7" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="168" y="0" width="26" height="62" rx="3" fill="#FFF8E7" stroke="#0E1622" stroke-width="1.5"/>
+      <rect x="18" y="0" width="16" height="38" rx="2" fill="#16120F"/>
+      <rect x="46" y="0" width="16" height="38" rx="2" fill="#16120F"/>
+      <rect x="102" y="0" width="16" height="38" rx="2" fill="#16120F"/>
+      <rect x="130" y="0" width="16" height="38" rx="2" fill="#16120F"/>
+      <rect x="158" y="0" width="16" height="38" rx="2" fill="#16120F"/>
+    </g>
+
+    <rect x="676" y="462" width="372" height="164" rx="12" fill="#121B28" stroke="#33455E" stroke-width="1.5"/>
+    <text x="696" y="492" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700" fill="#E8A87C">Auto-Updater · Stable Channel</text>
+    <text x="696" y="518" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#C8D6E8">Bridge v0.2.0 is up to date.</text>
+    <text x="696" y="544" font-family="Consolas, monospace" font-size="11" fill="#3AC275">✓ HTTPS allowlist · SHA-256 · Ed25519 sig</text>
+    <text x="696" y="566" font-family="Consolas, monospace" font-size="11" fill="#9BB0C9">✓ HTTP Range resume · ETag 304 cache</text>
+    <rect x="696" y="582" width="150" height="30" rx="8" fill="#233146" stroke="#33455E" stroke-width="1.4"/>
+    <text x="771" y="601" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#FFF8E7">Check Updates</text>
+  </g>
+  <rect x="20" y="20" width="1080" height="660" rx="18" fill="none" stroke="#33455E" stroke-width="3"/>
+</svg>
