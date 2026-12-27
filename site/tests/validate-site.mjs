@@ -23,6 +23,14 @@ const requiredFiles = [
   "app.js",
   "i18n.js",
   "favicon.svg",
+  "assets/screenshots/desktop-light.png",
+  "assets/screenshots/desktop-dark.png",
+  "assets/screenshots/layout-light.png",
+  "assets/screenshots/network-light.png",
+  "assets/screenshots/desktop-light-en.png",
+  "assets/screenshots/desktop-dark-en.png",
+  "assets/screenshots/layout-light-en.png",
+  "assets/screenshots/network-light-en.png",
   "assets/screenshots/desktop-light.svg",
   "assets/screenshots/desktop-dark.svg",
   "assets/screenshots/layout-light.svg",
@@ -66,11 +74,15 @@ if (config) {
     "config.json contact.email must be a valid email string",
   );
 
-  for (const [slot, relPath] of Object.entries(config.screenshots ?? {})) {
-    check(
-      typeof relPath === "string" && existsSync(join(siteDir, relPath)),
-      `config.json screenshots.${slot} points to missing file "${relPath}"`,
-    );
+  for (const mapKey of ["screenshots", "screenshotsEn"]) {
+    const mapObj = config[mapKey];
+    check(Boolean(mapObj && Object.keys(mapObj).length === 4), `config.json ${mapKey} must have 4 screenshot slots`);
+    for (const [slot, relPath] of Object.entries(mapObj ?? {})) {
+      check(
+        typeof relPath === "string" && relPath.endsWith(".png") && existsSync(join(siteDir, relPath)),
+        `config.json ${mapKey}.${slot} must point to an existing .png file, got "${relPath}"`,
+      );
+    }
   }
 }
 
@@ -160,7 +172,27 @@ check(cssText.includes("#8ee0ff"), "styles.css: missing Day Sky #8EE0FF palette 
 check(cssText.includes("#f7c927"), "styles.css: missing Honey #F7C927 palette token");
 check(cssText.includes("#121b28"), "styles.css: missing Dusk Hive #121B28 dark theme token");
 
-// 6. Validate SVG assets well-formedness & clean namespaces
+// 6. Validate SVG assets & production PNG screenshots
+const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const pngFiles = [
+  "assets/screenshots/desktop-light.png",
+  "assets/screenshots/desktop-dark.png",
+  "assets/screenshots/layout-light.png",
+  "assets/screenshots/network-light.png",
+  "assets/screenshots/desktop-light-en.png",
+  "assets/screenshots/desktop-dark-en.png",
+  "assets/screenshots/layout-light-en.png",
+  "assets/screenshots/network-light-en.png",
+];
+for (const rel of pngFiles) {
+  const full = join(siteDir, rel);
+  if (existsSync(full)) {
+    const buf = readFileSync(full);
+    check(buf.length > 10_000, `${rel}: PNG unexpectedly small (${buf.length} bytes)`);
+    check(buf.subarray(0, 8).equals(pngMagic), `${rel}: invalid PNG magic signature`);
+  }
+}
+
 const svgFiles = [
   "favicon.svg",
   "assets/screenshots/desktop-light.svg",
@@ -195,5 +227,5 @@ if (errors.length > 0) {
 
 assert.equal(ruKeys.size, enKeys.size);
 console.log(
-  `Site validation PASSED: ${requiredFiles.length} files, ${htmlPages.length} HTML pages, ${svgFiles.length} SVGs, ${ruKeys.size} RU/EN i18n keys verified (100% parity).`,
+  `Site validation PASSED: ${requiredFiles.length} files, ${htmlPages.length} HTML pages, ${pngFiles.length} production PNGs, ${svgFiles.length} SVGs, ${ruKeys.size} RU/EN i18n keys verified (100% parity).`,
 );

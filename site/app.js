@@ -46,10 +46,16 @@ const DEFAULT_CONFIG = {
     securityEmail: "security@bridge.app",
   },
   screenshots: {
-    fleet: "assets/screenshots/desktop-light.svg",
-    layout: "assets/screenshots/layout-light.svg",
-    doctor: "assets/screenshots/network-light.svg",
-    dark: "assets/screenshots/desktop-dark.svg",
+    fleet: "assets/screenshots/desktop-light.png",
+    layout: "assets/screenshots/layout-light.png",
+    doctor: "assets/screenshots/network-light.png",
+    dark: "assets/screenshots/desktop-dark.png",
+  },
+  screenshotsEn: {
+    fleet: "assets/screenshots/desktop-light-en.png",
+    layout: "assets/screenshots/layout-light-en.png",
+    doctor: "assets/screenshots/network-light-en.png",
+    dark: "assets/screenshots/desktop-dark-en.png",
   },
 };
 
@@ -252,7 +258,11 @@ function renderScreenshot() {
   if (!img) return;
 
   const key = state.activeScreen;
-  const src = state.config.screenshots?.[key] || DEFAULT_CONFIG.screenshots.fleet;
+  const map =
+    state.lang === "en" && state.config.screenshotsEn
+      ? state.config.screenshotsEn
+      : state.config.screenshots;
+  const src = map?.[key] || state.config.screenshots?.[key] || DEFAULT_CONFIG.screenshots.fleet;
   img.setAttribute("src", src);
   img.setAttribute("alt", t(`screens.cap.${key}`));
   if (caption) {
@@ -378,6 +388,7 @@ async function loadConfig() {
         },
         contact: { ...DEFAULT_CONFIG.contact, ...(parsed.contact || {}) },
         screenshots: { ...DEFAULT_CONFIG.screenshots, ...(parsed.screenshots || {}) },
+        screenshotsEn: { ...DEFAULT_CONFIG.screenshotsEn, ...(parsed.screenshotsEn || {}) },
       };
     }
   } catch {

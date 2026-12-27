@@ -54,7 +54,7 @@ export const I18N = {
     "screens.cap.layout": "Редактор раскладки в миллиметрах с чтением EDID — курсор переходит без скачков между 27\" 4K и 14\" ноутбуком.",
     "screens.cap.doctor": "Доктор сети видит активные VPN-туннели (xray, WireGuard, Tailscale), проверяет UDP 47800/47801 и чинит Windows-брандмауэр в 1 клик.",
     "screens.cap.dark": "Вечерняя тема Dusk Hive: комфортный контраст, живой статус LEDBAT-передач с BLAKE3 и сетевого MIDI с jitter-буфером.",
-    "screens.slotBadge": "Слот превью v0.2.0",
+    "screens.slotBadge": "Реальный интерфейс v0.2.0",
 
     // Interactive feature showcase
     "features.eyebrow": "Инженерное ядро на Rust",
@@ -330,7 +330,7 @@ export const I18N = {
     "screens.cap.layout": "Physical millimeter layout editor using EDID — smooth edge crossing between a 27\" 4K display and a 14\" laptop.",
     "screens.cap.doctor": "Network Doctor detects active VPN adapters (xray, WireGuard, Tailscale), checks UDP 47800/47801, and fixes Windows Firewall in 1 click.",
     "screens.cap.dark": "Dusk Hive dark theme: high-contrast comfort, live LEDBAT + BLAKE3 transfer telemetry, and jitter-buffered network MIDI.",
-    "screens.slotBadge": "v0.2.0 Preview Slot",
+    "screens.slotBadge": "Live Desktop UI v0.2.0",
 
     // Interactive feature showcase
     "features.eyebrow": "Sans-IO Rust Core",

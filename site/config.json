@@ -57,9 +57,15 @@
     "securityEmail": "security@bridge.app"
   },
   "screenshots": {
-    "fleet": "assets/screenshots/desktop-light.svg",
-    "layout": "assets/screenshots/layout-light.svg",
-    "doctor": "assets/screenshots/network-light.svg",
-    "dark": "assets/screenshots/desktop-dark.svg"
+    "fleet": "assets/screenshots/desktop-light.png",
+    "layout": "assets/screenshots/layout-light.png",
+    "doctor": "assets/screenshots/network-light.png",
+    "dark": "assets/screenshots/desktop-dark.png"
+  },
+  "screenshotsEn": {
+    "fleet": "assets/screenshots/desktop-light-en.png",
+    "layout": "assets/screenshots/layout-light-en.png",
+    "doctor": "assets/screenshots/network-light-en.png",
+    "dark": "assets/screenshots/desktop-dark-en.png"
   }
 }

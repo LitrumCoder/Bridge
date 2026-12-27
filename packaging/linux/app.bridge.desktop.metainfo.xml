@@ -41,22 +41,22 @@
     <screenshot type="default">
       <caption>Fleet Control deck in Day Sky theme</caption>
       <caption xml:lang="ru">Пульт управления Fleet Control в дневной теме Day Sky</caption>
-      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/desktop-light.svg</image>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/desktop-light-en.png</image>
     </screenshot>
     <screenshot>
       <caption>Physical millimeter screen layout editor</caption>
       <caption xml:lang="ru">Редактор физической раскладки экранов в мм</caption>
-      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/layout-light.svg</image>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/layout-light-en.png</image>
     </screenshot>
     <screenshot>
       <caption>Network Doctor VPN-safe diagnostics</caption>
       <caption xml:lang="ru">Доктор сети и диагностика с обходом VPN</caption>
-      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/network-light.svg</image>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/network-light-en.png</image>
     </screenshot>
     <screenshot>
-      <caption>Dusk Hive dark theme with LEDBAT transfers and MIDI</caption>
-      <caption xml:lang="ru">Тёмная тема Dusk Hive: передачи LEDBAT и сетевой MIDI</caption>
-      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/desktop-dark.svg</image>
+      <caption>Dusk Hive dark theme with live cloud map and Fleet Control</caption>
+      <caption xml:lang="ru">Тёмная тема Dusk Hive: облачная карта и Пульт управления</caption>
+      <image>https://litrumcoder.github.io/Bridge/assets/screenshots/desktop-dark-en.png</image>
     </screenshot>
   </screenshots>
 
