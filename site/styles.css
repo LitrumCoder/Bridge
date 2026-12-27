@@ -1291,3 +1291,22 @@ button {
     padding: 48px 0;
   }
 }
+
+@media (max-width: 480px) {
+  .install-snippet {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 9px 11px;
+  }
+
+  .install-snippet code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 0.78rem;
+  }
+
+  .install-snippet .copy-btn {
+    align-self: flex-end;
+  }
+}

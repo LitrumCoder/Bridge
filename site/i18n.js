@@ -159,7 +159,7 @@ export const I18N = {
     "pricing.team.cta": "Оформить Team",
 
     // Comparison table
-    "compare.scrollHint": "Проведите влево, чтобы увидеть все тарифы",
+    "compare.scrollHint": "Листайте таблицу вправо",
     "compare.col.feature": "Возможность",
     "compare.col.free": "Free (навсегда)",
     "compare.col.pro": "Pro / Pro Trial (14 дн.)",
@@ -435,7 +435,7 @@ export const I18N = {
     "pricing.team.cta": "Get Team License",
 
     // Comparison table
-    "compare.scrollHint": "Swipe left to compare all tiers",
+    "compare.scrollHint": "Scroll table right",
     "compare.col.feature": "Capability",
     "compare.col.free": "Free (Forever)",
     "compare.col.pro": "Pro / Pro Trial (14d)",
