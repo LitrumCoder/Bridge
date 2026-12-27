@@ -7,6 +7,7 @@ pub mod clip_history;
 pub mod config;
 pub mod license_store;
 pub mod logbuf;
+pub mod network_doctor;
 mod node;
 mod pairing_uri;
 pub mod profiles;
@@ -41,7 +42,7 @@ pub use license_store::LicenseStore;
 pub use logbuf::{LogBuffer, LogLayer};
 pub use node::{
     FREE_DEVICE_LIMIT_MSG, LocalSender, NodeBuilder, NodeError, NodeEvent, NodeHandle,
-    bind_transport,
+    bind_transport, derive_pairing_sas,
 };
 pub use pairing_uri::{PairingInvite, QrPayload, parse_pairing_uri};
 pub use trust::{ALL_PERMISSIONS, TrustStore, TrustedPeer, unix_now};
@@ -249,7 +250,7 @@ async fn handle_request(
                     .map(|d| NearbyEntry {
                         id: d.id,
                         name: d.name,
-                        addrs: d.addrs,
+                        addrs: bridge_discovery::sort_and_filter_peer_addrs(d.addrs),
                         paired: trust.get(&d.id).is_some(),
                     })
                     .collect(),
@@ -479,6 +480,51 @@ async fn handle_request(
             services.clipboard_history.clear();
             Response::Ok
         }
+        // --- net-architect ---
+        Request::DiagnoseNetwork => {
+            let ctx = doctor_context(node, services);
+            match tokio::task::spawn_blocking(move || network_doctor::diagnose_network(&ctx)).await
+            {
+                Ok(diag) => Response::NetworkDiagnosis(diag),
+                Err(e) => Response::Error(format!("network diagnosis failed: {e}")),
+            }
+        }
+        Request::RepairWindowsNetwork => {
+            let ctx = doctor_context(node, services);
+            match tokio::task::spawn_blocking(move || network_doctor::repair_windows_network(&ctx))
+                .await
+            {
+                Ok(res) => Response::RepairResult(res),
+                Err(e) => Response::Error(format!("windows network repair failed: {e}")),
+            }
+        }
+        Request::PendingPairingRequests => {
+            Response::PendingPairingRequests(node.pending_pairing_requests())
+        }
+        Request::AcceptPairing { device } => match node.accept_pairing(&device) {
+            Ok(_) => Response::Ok,
+            Err(e) => Response::Error(e),
+        },
+        Request::DeclinePairing { device } => match node.decline_pairing(&device) {
+            Ok(_) => Response::Ok,
+            Err(e) => Response::Error(e),
+        },
+    }
+}
+
+fn doctor_context(node: &NodeHandle, services: &Services) -> network_doctor::DoctorContext {
+    let disc = node.discovery_diagnostics();
+    network_doctor::DoctorContext {
+        quic_port: node.listen_addr().port(),
+        advertised_addrs: node.advertised_addrs(),
+        mdns_active: disc.mdns_active,
+        udp_beacon_active: disc.udp_beacon_active,
+        udp_beacon_port: if disc.udp_beacon_port == 0 {
+            bridge_discovery::UDP_BEACON_PORT
+        } else {
+            disc.udp_beacon_port
+        },
+        caps: services.caps.clone(),
     }
 }
 
@@ -587,50 +633,59 @@ fn state(node: &NodeHandle, cmd: StateCommand) -> Response {
 }
 
 async fn pair(node: &NodeHandle, target: PairTarget, code: &str) -> Response {
-    let (addr, expect, secret): (SocketAddr, ExpectedPeer, PairingSecret) = match target {
-        PairTarget::Uri(uri) => {
-            let Some(p) = parse_pairing_uri(&uri) else {
-                return Response::Error("this is not a Bridge pairing link".into());
-            };
-            let Some(addr) = p.addrs.first().copied() else {
-                return Response::Error("the pairing link has no address".into());
-            };
-            (addr, ExpectedPeer::Device(p.device), p.secret)
-        }
-        PairTarget::Address(addr) => {
-            let Some(secret) = PairingSecret::from_code(code) else {
-                return Response::Error("the code must be 6 digits".into());
-            };
-            (addr, ExpectedPeer::Any, secret)
-        }
-        PairTarget::Nearby(prefix) => {
-            let Some(secret) = PairingSecret::from_code(code) else {
-                return Response::Error("the code must be 6 digits".into());
-            };
-            let matches: Vec<_> = node
-                .nearby()
-                .into_iter()
-                .filter(|d| d.id.to_base32().starts_with(&prefix.to_lowercase()))
-                .collect();
-            let [found] = matches.as_slice() else {
-                return Response::Error(format!(
-                    "{} nearby devices match {prefix}; use more characters or an address",
-                    matches.len()
-                ));
-            };
-            let Some(addr) = found
-                .addrs
-                .iter()
-                .find(|a| a.is_ipv4())
-                .or(found.addrs.first())
-                .copied()
-            else {
-                return Response::Error("the device announced no address".into());
-            };
-            (addr, ExpectedPeer::Device(found.id), secret)
-        }
+    let (addrs, expect, secret): (Vec<SocketAddr>, ExpectedPeer, Option<PairingSecret>) =
+        match target {
+            PairTarget::Uri(uri) => {
+                let Some(p) = parse_pairing_uri(&uri) else {
+                    return Response::Error("this is not a Bridge pairing link".into());
+                };
+                if p.addrs.is_empty() {
+                    return Response::Error("the pairing link has no address".into());
+                }
+                (p.addrs, ExpectedPeer::Device(p.device), Some(p.secret))
+            }
+            PairTarget::Address(addr) => {
+                if code.trim().is_empty() {
+                    (vec![addr], ExpectedPeer::Any, None)
+                } else {
+                    let Some(secret) = PairingSecret::from_code(code) else {
+                        return Response::Error("the code must be 6 digits".into());
+                    };
+                    (vec![addr], ExpectedPeer::Any, Some(secret))
+                }
+            }
+            PairTarget::Nearby(prefix) => {
+                let secret = if code.trim().is_empty() {
+                    None
+                } else {
+                    let Some(s) = PairingSecret::from_code(code) else {
+                        return Response::Error("the code must be 6 digits".into());
+                    };
+                    Some(s)
+                };
+                let matches: Vec<_> = node
+                    .nearby()
+                    .into_iter()
+                    .filter(|d| d.id.to_base32().starts_with(&prefix.to_lowercase()))
+                    .collect();
+                let [found] = matches.as_slice() else {
+                    return Response::Error(format!(
+                        "{} nearby devices match {prefix}; use more characters or an address",
+                        matches.len()
+                    ));
+                };
+                let sorted = bridge_discovery::sort_and_filter_peer_addrs(found.addrs.clone());
+                if sorted.is_empty() {
+                    return Response::Error("the device announced no address".into());
+                }
+                (sorted, ExpectedPeer::Device(found.id), secret)
+            }
+        };
+    let result = match secret {
+        Some(secret) => node.pair_addrs(&addrs, expect, secret).await,
+        None => node.request_pairing(&addrs, expect).await,
     };
-    match node.pair(addr, expect, secret).await {
+    match result {
         Ok(id) => Response::Paired { device: id },
         Err(e) => Response::Error(e.to_string()),
     }

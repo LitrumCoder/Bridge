@@ -240,6 +240,39 @@ impl TrustStore {
         changed
     }
 
+    /// Updates stored addresses for an existing trusted peer from discovery (e.g. after a
+    /// DHCP lease change), placing newly discovered LAN IPv4 addresses first. Saves to disk
+    /// only when the address list actually changes.
+    pub fn note_discovered_addrs(&self, id: &DeviceId, discovered: &[SocketAddr]) -> bool {
+        let prioritized = bridge_discovery::sort_and_filter_peer_addrs(discovered.iter().copied());
+        if prioritized.is_empty() {
+            return false;
+        }
+        let changed = {
+            let mut state = self.lock();
+            let Some(peer) = state.peers.get_mut(id) else {
+                return false;
+            };
+            let mut merged = prioritized;
+            for existing in &peer.addrs {
+                if !merged.contains(existing) {
+                    merged.push(*existing);
+                }
+            }
+            merged.truncate(MAX_ADDRS);
+            if peer.addrs == merged {
+                false
+            } else {
+                peer.addrs = merged;
+                true
+            }
+        };
+        if changed {
+            self.save();
+        }
+        changed
+    }
+
     /// Sets or clears the unix-timestamp expiry of an existing trusted peer.
     pub fn set_expires_at(&self, id: &DeviceId, expires_at: Option<u64>) -> bool {
         self.update(id, |p| p.expires_at = expires_at)
@@ -433,6 +466,35 @@ mod tests {
         let reloaded = TrustStore::open(&path).expect("reload");
         assert!(reloaded.get(&expired_id).is_none());
         assert!(reloaded.get(&fresh_id).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovered_dhcp_addrs_update_and_persist_idempotently() {
+        let dir = std::env::temp_dir().join(format!("bridge-trust-dhcp-{}", std::process::id()));
+        let path = dir.join("trust.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TrustStore::open(&path).expect("store");
+        let id = DeviceId([0x55; 32]);
+        let mut peer = TrustedPeer::own_device(id);
+        peer.addrs = vec!["192.168.1.10:47800".parse().expect("old")];
+        store.insert(peer);
+
+        let new_ip: SocketAddr = "192.168.1.99:47800".parse().expect("new");
+        let vpn_ip: SocketAddr = "172.19.0.1:47800".parse().expect("vpn");
+        assert!(store.note_discovered_addrs(&id, &[vpn_ip, new_ip]));
+        assert!(
+            !store.note_discovered_addrs(&id, &[vpn_ip, new_ip]),
+            "identical discovery addresses must not trigger redundant saves"
+        );
+
+        let reloaded = TrustStore::open(&path).expect("reload");
+        let p = reloaded.get(&id).expect("peer");
+        assert_eq!(p.addrs[0], new_ip, "new LAN IP must become primary address");
+        assert!(
+            p.addrs
+                .contains(&"192.168.1.10:47800".parse().expect("old"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

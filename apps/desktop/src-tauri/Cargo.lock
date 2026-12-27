@@ -294,6 +294,7 @@ dependencies = [
  "futures-util",
  "qrcode",
  "reqwest",
+ "ring",
  "rustls",
  "semver",
  "serde",

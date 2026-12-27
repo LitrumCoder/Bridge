@@ -208,6 +208,9 @@ mod linux {
                 .map_err(|e| e.to_string())?;
             let systemd_ok = std::process::Command::new("systemctl")
                 .args(["--user", "enable", &format!("{app_id}.service")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
             if !systemd_ok {
@@ -221,6 +224,9 @@ mod linux {
         } else {
             let _ = std::process::Command::new("systemctl")
                 .args(["--user", "disable", &format!("{app_id}.service")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status();
             let _ = std::fs::remove_file(&unit);
             let _ = std::fs::remove_file(&desktop);

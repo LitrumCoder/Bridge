@@ -2,6 +2,7 @@
 //! Unix socket elsewhere, frames of `u32 LE length ‖ postcard`. Only the current user
 //! can connect.
 
+mod doctor;
 mod fleet;
 mod license;
 mod status;
@@ -13,6 +14,10 @@ use bridge_protocol::DeviceId;
 use bridge_protocol::control::ScreenPlacement;
 use serde::{Deserialize, Serialize};
 
+pub use doctor::{
+    DiagnosticIssue, DiagnosticSeverity, FirewallStatus, IncomingPairRequest, InterfaceDiag,
+    NetworkDiagnosis, NetworkProfileKind, RepairResult,
+};
 pub use fleet::{
     ClipboardHistoryEntry, ClipboardHistoryResponse, ControlCapabilitiesDto, ControlCommandDto,
     ControlResultDto, MediaActionDto, PeerTelemetry,
@@ -127,6 +132,16 @@ pub enum Request {
         id: u64,
     },
     ClearClipboardHistory,
+    // --- net-architect ---
+    DiagnoseNetwork,
+    RepairWindowsNetwork,
+    PendingPairingRequests,
+    AcceptPairing {
+        device: String,
+    },
+    DeclinePairing {
+        device: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -277,6 +292,10 @@ pub enum Response {
     // --- fleet-core ---
     ControlResult(ControlResultDto),
     ClipboardHistory(Vec<ClipboardHistoryEntry>),
+    // --- net-architect ---
+    NetworkDiagnosis(NetworkDiagnosis),
+    RepairResult(RepairResult),
+    PendingPairingRequests(Vec<IncomingPairRequest>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -322,6 +341,8 @@ pub enum UiEvent {
         device: DeviceId,
         telemetry: PeerTelemetry,
     },
+    // --- net-architect ---
+    IncomingPairingRequest(IncomingPairRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

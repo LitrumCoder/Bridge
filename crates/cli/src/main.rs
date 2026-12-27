@@ -1,11 +1,12 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod license;
+mod update;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use bridge_ipc::{IpcClient, PairTarget, Request, Response, default_endpoint};
+use bridge_ipc::{DiagnosticSeverity, IpcClient, PairTarget, Request, Response, default_endpoint};
 use bridge_protocol::{DeviceId, PermissionId};
 use clap::{Parser, Subcommand};
 use qrcode::QrCode;
@@ -40,11 +41,23 @@ enum Command {
     /// Pair with another device, or show a code with --show.
     Pair {
         /// Show a code and a QR code on this device for two minutes.
-        #[arg(long, conflicts_with_all = ["target", "uri"])]
+        #[arg(long, conflicts_with_all = ["target", "uri", "pending", "accept", "decline"])]
         show: bool,
         /// Pair using a scanned or pasted `bridge://pair?...` link.
         #[arg(long, conflicts_with = "target")]
         uri: Option<String>,
+        /// Request confirmation-based pairing without a 6-digit code (verify 8-char SAS on host).
+        #[arg(long)]
+        confirm: bool,
+        /// List incoming confirmation-based pairing requests waiting for approval.
+        #[arg(long, conflicts_with_all = ["target", "uri", "accept", "decline"])]
+        pending: bool,
+        /// Accept a pending incoming pairing request (fingerprint prefix or name).
+        #[arg(long, conflicts_with_all = ["target", "uri", "decline"])]
+        accept: Option<String>,
+        /// Decline a pending incoming pairing request (fingerprint prefix or name).
+        #[arg(long, conflicts_with_all = ["target", "uri", "accept"])]
+        decline: Option<String>,
         /// Fingerprint prefix of a nearby device, or IP:PORT.
         target: Option<String>,
         /// The 6-digit code shown on the other device.
@@ -122,6 +135,30 @@ enum Command {
         #[command(subcommand)]
         action: license::LicenseAction,
     },
+    /// Run built-in Network Doctor diagnostics (interfaces, VPN, firewall, discovery, permissions).
+    Diagnose {
+        /// Attempt one-click Windows network profile & firewall auto-repair (triggers UAC).
+        #[arg(long)]
+        repair: bool,
+    },
+    /// Check for or download Bridge release updates.
+    Update {
+        /// Check whether a newer Bridge release is available.
+        #[arg(long)]
+        check: bool,
+        /// Download and verify the installer for this platform (supports HTTP Range resume).
+        #[arg(long)]
+        download: bool,
+        /// Release channel: stable or beta.
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// Optional output directory for downloaded installer.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Optional custom manifest URL override.
+        #[arg(long)]
+        manifest_url: Option<String>,
+    },
     /// Stop the daemon.
     Shutdown,
 }
@@ -161,6 +198,25 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
+    if let Command::Update {
+        check: _,
+        download,
+        channel,
+        out,
+        manifest_url,
+    } = cli.command
+    {
+        let channel = update::Channel::parse(&channel)?;
+        return update::run_cli_update(update::UpdateOptions {
+            download,
+            channel,
+            out_dir: out,
+            manifest_url,
+            as_json: cli.json,
+        })
+        .await;
+    }
+
     let endpoint = cli.ipc.clone().unwrap_or_else(default_endpoint);
     let mut client = IpcClient::connect(&endpoint)
         .await
@@ -173,10 +229,22 @@ async fn run(cli: Cli) -> Result<(), String> {
     };
 
     let request = match cli.command {
+        Command::Update { .. } => unreachable!(),
+        Command::Diagnose { repair: true } => Request::RepairWindowsNetwork,
+        Command::Diagnose { repair: false } => Request::DiagnoseNetwork,
         Command::Status => Request::Status,
         Command::Devices => Request::Devices,
         Command::Nearby => Request::Nearby,
         Command::Pair { show: true, .. } => Request::OpenPairing,
+        Command::Pair { pending: true, .. } => Request::PendingPairingRequests,
+        Command::Pair {
+            accept: Some(device),
+            ..
+        } => Request::AcceptPairing { device },
+        Command::Pair {
+            decline: Some(device),
+            ..
+        } => Request::DeclinePairing { device },
         Command::Pair { uri: Some(uri), .. } => Request::Pair {
             target: PairTarget::Uri(uri),
             code: String::new(),
@@ -184,9 +252,14 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Pair {
             target: Some(target),
             code,
+            confirm,
             ..
         } => {
-            let code = code.ok_or("enter the 6-digit code shown on the other device")?;
+            let code = if confirm {
+                String::new()
+            } else {
+                code.ok_or("enter the 6-digit code shown on the other device, or pass --confirm")?
+            };
             let target = match target.parse::<SocketAddr>() {
                 Ok(addr) => PairTarget::Address(addr),
                 Err(_) => PairTarget::Nearby(target),
@@ -708,6 +781,125 @@ fn print_response(response: Response, as_json: bool) -> Result<(), String> {
                 for e in entries {
                     let preview = e.text.lines().next().unwrap_or("");
                     println!("#{} [{}] {preview}", e.id, e.source_name);
+                }
+            }
+        }
+        Response::NetworkDiagnosis(diag) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&diag).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("Bridge Network Doctor ({}/{})", diag.os, diag.session);
+                println!(
+                    "  Selected LAN IP: {}",
+                    diag.selected_lan_ip.as_deref().unwrap_or("(none)")
+                );
+                if !diag.advertised_addrs.is_empty() {
+                    println!("  Advertised:      {}", diag.advertised_addrs.join(", "));
+                }
+                println!("  Network profile: {:?}", diag.network_profile);
+                println!(
+                    "  VPN default rt:  {}{}",
+                    if diag.vpn_default_route { "yes" } else { "no" },
+                    if diag.vpn_adapter_names.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", diag.vpn_adapter_names.join(", "))
+                    }
+                );
+                println!(
+                    "  Discovery:       mDNS={}  UDP-beacon={} (port {})",
+                    if diag.mdns_active { "on" } else { "off" },
+                    if diag.udp_beacon_active { "on" } else { "off" },
+                    diag.udp_beacon_port
+                );
+                if diag.firewall.checked {
+                    println!(
+                        "  Firewall:        bridged={}  UDP:47800={}  UDP:47801={}",
+                        diag.firewall.bridged_rule_present,
+                        diag.firewall.udp_47800_allowed,
+                        diag.firewall.udp_47801_allowed
+                    );
+                }
+                println!(
+                    "  Permissions:     {} ({})",
+                    if diag.platform_permissions_ok {
+                        "ok"
+                    } else {
+                        "check"
+                    },
+                    diag.platform_permission_detail
+                );
+                if !diag.interfaces.is_empty() {
+                    println!("  Interfaces:");
+                    for iface in &diag.interfaces {
+                        let mark = if iface.selected { "*" } else { " " };
+                        let up = if iface.is_up { "up" } else { "down" };
+                        println!(
+                            "   {mark} {:<24} {:<20} {:<12} {up}",
+                            iface.name, iface.ip, iface.kind
+                        );
+                    }
+                }
+                if diag.issues.is_empty() {
+                    println!("  Issues:          none");
+                } else {
+                    println!("  Issues:");
+                    for issue in &diag.issues {
+                        let lvl = match issue.severity {
+                            DiagnosticSeverity::Error => "ERROR",
+                            DiagnosticSeverity::Warning => "WARN ",
+                            DiagnosticSeverity::Info => "INFO ",
+                        };
+                        println!("   [{lvl}] {} ({})", issue.title, issue.code);
+                        println!("          {}", issue.detail);
+                        println!("          Fix: {}", issue.recommendation);
+                    }
+                    if diag.can_auto_repair_windows {
+                        println!(
+                            "  Tip: run `bridge diagnose --repair` to apply Windows auto-repair."
+                        );
+                    }
+                }
+            }
+        }
+        Response::RepairResult(res) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Windows network repair: {} — {}",
+                    if res.ok { "ok" } else { "failed" },
+                    res.message
+                );
+                for action in &res.actions_taken {
+                    println!("  - {action}");
+                }
+            }
+        }
+        Response::PendingPairingRequests(list) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?
+                );
+            } else if list.is_empty() {
+                println!("no pending pairing requests");
+            } else {
+                for r in list {
+                    println!(
+                        "{}  {:<24}  SAS={}  {}  {}",
+                        r.fingerprint,
+                        r.name,
+                        r.sas,
+                        r.platform,
+                        r.addr.unwrap_or_default()
+                    );
                 }
             }
         }
