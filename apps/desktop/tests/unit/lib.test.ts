@@ -4,7 +4,17 @@ import { base32, fingerprint, sameId } from '../../src/lib/base32';
 import { en } from '../../src/lib/i18n/en';
 import { ru } from '../../src/lib/i18n/ru';
 import { bounds, deviceBounds, devices, moveDevice, snap } from '../../src/lib/layout';
-import type { ScreenPlacement } from '../../src/lib/types';
+import { PLATFORMS, type PeerStatus, type ScreenPlacement } from '../../src/lib/types';
+import {
+  compareVersions,
+  formatBytes,
+  formatEta,
+  formatSpeed,
+  isPeerOutdated,
+  isValidHttpUrl,
+  platformIcon,
+  platformLabel,
+} from '../../src/lib/version';
 
 const bytes = (s: string) => [...s].map((c) => c.charCodeAt(0));
 
@@ -44,6 +54,24 @@ describe('i18n', () => {
       }
     }
   });
+
+  it('includes all 11 glossary hints in both languages', () => {
+    const requiredHints = [
+      'fingerprint',
+      'rtt',
+      'networkProfile',
+      'uipi',
+      'loopMidi',
+      'accessibility',
+      'waylandPortal',
+      'wol',
+      'permissions',
+      'autoUpdate',
+      'hotkeys',
+    ];
+    expect(Object.keys(ru.hints).sort()).toEqual([...requiredHints].sort());
+    expect(Object.keys(en.hints).sort()).toEqual([...requiredHints].sort());
+  });
 });
 
 const A = [1, 0];
@@ -76,5 +104,42 @@ describe('layout', () => {
 
   it('leaves a device alone when nothing is near', () => {
     expect(snap(layout, B)).toBe(layout);
+  });
+});
+
+describe('version & formatting helpers', () => {
+  it('compares semver strings including prereleases and detects outdated peers', () => {
+    expect(compareVersions('0.1.0', '0.2.0')).toBeLessThan(0);
+    expect(compareVersions('v0.2.0-beta.1', '0.2.0')).toBeLessThan(0);
+    expect(compareVersions('0.2.0', '0.2.0')).toBe(0);
+    expect(compareVersions('0.2.1', '0.2.0')).toBeGreaterThan(0);
+
+    const oldPeer: PeerStatus = {
+      id: A,
+      name: 'old',
+      platform: PLATFORMS.macos,
+      app_version: '0.1.0',
+      rtt_us: 1200,
+      clock_offset_us: 0,
+      state: 'Connected',
+    };
+    const newPeer: PeerStatus = { ...oldPeer, app_version: '0.2.0' };
+    expect(isPeerOutdated(oldPeer, '0.2.0')).toBe(true);
+    expect(isPeerOutdated(newPeer, '0.2.0')).toBe(false);
+  });
+
+  it('formats sizes, speeds, ETAs, platforms, and validates http(s) URLs', () => {
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+    expect(formatSpeed(2 * 1024 * 1024)).toBe('2.0 MB/s');
+    expect(formatEta(45, 'en')).toBe('45s');
+    expect(formatEta(95, 'ru')).toBe('1 м 35 с');
+    expect(platformIcon(PLATFORMS.windows)).toBe('windows');
+    expect(platformIcon('android')).toBe('android');
+    expect(platformLabel(PLATFORMS.linux)).toBe('Linux');
+    expect(isValidHttpUrl('https://bridge.app/docs')).toBe(true);
+    expect(isValidHttpUrl('http://192.168.1.10:8080')).toBe(true);
+    expect(isValidHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isValidHttpUrl('ftp://files.local')).toBe(false);
   });
 });

@@ -4,16 +4,24 @@ import {
   appVersion,
   checkForUpdates,
   getAutoUpdate,
+  getSkippedVersion,
+  getUpdateChannel,
   getUpdateStatus,
   installUpdate,
   setAutoUpdate as setAutoUpdateCmd,
+  setUpdateChannel as setUpdateChannelCmd,
+  skipUpdateVersion,
 } from './ipc';
-import type { UpdateState } from './types';
+import type { PeerStatus, UpdateChannel, UpdateState } from './types';
+import { isPeerOutdated } from './version';
 
 class UpdaterStore {
   status = $state<UpdateState>({ kind: 'idle' });
   autoUpdate = $state(true);
-  version = $state('0.1.0');
+  channel = $state<UpdateChannel>('stable');
+  skippedVersion = $state<string | null>(null);
+  silentInstall = $state(false);
+  version = $state('0.2.0');
   dismissedVersion = $state<string | null>(null);
   private unlisten: UnlistenFn | null = null;
 
@@ -28,6 +36,16 @@ class UpdaterStore {
       this.autoUpdate = await getAutoUpdate();
     } catch {
       // Default remains true.
+    }
+    try {
+      this.channel = await getUpdateChannel();
+    } catch {
+      this.channel = 'stable';
+    }
+    try {
+      this.skippedVersion = await getSkippedVersion();
+    } catch {
+      this.skippedVersion = null;
     }
     try {
       this.status = await getUpdateStatus();
@@ -60,9 +78,10 @@ class UpdaterStore {
     }
   }
 
-  async install() {
+  async install(silent?: boolean) {
     try {
-      await installUpdate();
+      const useSilent = silent ?? this.silentInstall;
+      await installUpdate(useSilent);
     } catch (e) {
       this.status = { kind: 'error', message: e instanceof Error ? e.message : String(e) };
     }
@@ -77,10 +96,35 @@ class UpdaterStore {
     }
   }
 
+  async setChannel(channel: UpdateChannel) {
+    this.channel = channel;
+    try {
+      await setUpdateChannelCmd(channel);
+    } catch {
+      // Best effort.
+    }
+  }
+
+  async skipVersion(version: string | null) {
+    this.skippedVersion = version;
+    try {
+      await skipUpdateVersion(version);
+      if (version && this.status.kind === 'ready' && this.status.version === version) {
+        this.status = { kind: 'upToDate', current: this.version };
+      }
+    } catch (e) {
+      this.status = { kind: 'error', message: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
   dismiss() {
     if (this.status.kind === 'ready') {
       this.dismissedVersion = this.status.version;
     }
+  }
+
+  outdatedPeers(peers: PeerStatus[]): PeerStatus[] {
+    return peers.filter((p) => isPeerOutdated(p, this.version));
   }
 }
 

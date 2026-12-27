@@ -1,7 +1,9 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
+  import SkyArt from '../components/SkyArt.svelte';
   import { base32, sameId } from '../lib/base32';
   import { daemon } from '../lib/daemon.svelte';
-  import { bounds, devices, deviceBounds, moveDevice, snap } from '../lib/layout';
+  import { bounds, deviceBounds, devices, moveDevice, snap } from '../lib/layout';
   import { settings } from '../lib/settings.svelte';
   import type { DeviceId, ScreenPlacement } from '../lib/types';
 
@@ -26,7 +28,7 @@
 
   const box = $derived.by(() => {
     const b = bounds(draft.map((s) => s.rect_mm));
-    const m = Math.max(b.w, b.h) * 0.08 + 20;
+    const m = Math.max(b.w, b.h) * 0.1 + 26;
     return { x: b.x - m, y: b.y - m, w: b.w + 2 * m, h: b.h + 2 * m };
   });
 
@@ -96,102 +98,184 @@
   const sourceOnly = $derived(daemon.caps != null && daemon.caps.input_capture && !daemon.caps.input_inject);
 </script>
 
-<h1>{t.layout.title}</h1>
-<p class="muted">{t.layout.hint}</p>
+<h1>
+  <Icon name="layout" size={23} />
+  {t.layout.title}
+</h1>
+<p class="muted" style="margin-top:-6px">{t.layout.hint}</p>
+
 {#if draft.length === 0}
-  <p class="muted">{t.layout.empty}</p>
+  <div class="empty-card">
+    <SkyArt variant="empty-cloud" width={150} />
+    <p class="muted" style="margin:0">{t.layout.empty}</p>
+  </div>
 {:else}
-  <svg
-    bind:this={svg}
-    viewBox="{box.x} {box.y} {box.w} {box.h}"
-    class="editor"
-    role="application"
-    onpointermove={move}
-    onpointerup={up}
-  >
-    {#each devices(draft) as d (base32(d))}
-      {@const b = deviceBounds(draft, d)}
-      <g
-        class="device"
-        class:me={me && sameId(d, me)}
-        class:paused={isPausedOrLeft(d)}
-        data-device={base32(d)}
-        role="button"
-        tabindex="0"
-        onpointerdown={(e) => down(e, d)}
-      >
-        {#each draft.filter((s) => sameId(s.device, d)) as s (s.screen)}
-          <rect
-            x={s.rect_mm.x}
-            y={s.rect_mm.y}
-            width={s.rect_mm.w}
-            height={s.rect_mm.h}
-            rx="4"
-            role="button"
-            tabindex="0"
-            class:selected={selectedKey === screenKey(s)}
-            onpointerdown={() => selectScreen(s)}
-            onclick={() => selectScreen(s)}
-            onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectScreen(s)}
-          />
-          <text x={s.rect_mm.x + s.rect_mm.w / 2} y={s.rect_mm.y + s.rect_mm.h / 2} font-size={Math.max(box.w, box.h) / 40}>
-            {s.px_width}×{s.px_height}
-          </text>
-        {/each}
-        <text x={b.x + 6} y={b.y + Math.max(box.w, box.h) / 30} class="name" font-size={Math.max(box.w, box.h) / 34}>
-          {daemon.nameOf(d)}{me && sameId(d, me) && sourceOnly ? ` (${t.layout.sourceOnly})` : ''}
-        </text>
+  <div class="canvas-frame">
+    <svg
+      bind:this={svg}
+      viewBox="{box.x} {box.y} {box.w} {box.h}"
+      class="editor"
+      role="application"
+      onpointermove={move}
+      onpointerup={up}
+    >
+      <!-- Subtle decorative cloud puffs (paths only, never rect, keeping `svg.editor rect` purely for monitors) -->
+      <g class="bg-clouds" opacity="0.42" pointer-events="none">
+        <path
+          d={`M ${box.x + box.w * 0.05} ${box.y + box.h * 0.16} Q ${box.x + box.w * 0.1} ${box.y + box.h * 0.07} ${box.x + box.w * 0.17} ${box.y + box.h * 0.14} Q ${box.x + box.w * 0.22} ${box.y + box.h * 0.14} ${box.x + box.w * 0.22} ${box.y + box.h * 0.19} L ${box.x + box.w * 0.04} ${box.y + box.h * 0.19} Z`}
+          fill="var(--panel)"
+        />
+        <path
+          d={`M ${box.x + box.w * 0.74} ${box.y + box.h * 0.84} Q ${box.x + box.w * 0.8} ${box.y + box.h * 0.74} ${box.x + box.w * 0.88} ${box.y + box.h * 0.81} Q ${box.x + box.w * 0.94} ${box.y + box.h * 0.81} ${box.x + box.w * 0.94} ${box.y + box.h * 0.87} L ${box.x + box.w * 0.73} ${box.y + box.h * 0.87} Z`}
+          fill="var(--panel)"
+        />
       </g>
-    {/each}
-  </svg>
+
+      {#each devices(draft) as d (base32(d))}
+        {@const b = deviceBounds(draft, d)}
+        {@const scale = Math.max(box.w, box.h)}
+        <g
+          class="device"
+          class:me={me && sameId(d, me)}
+          class:paused={isPausedOrLeft(d)}
+          data-device={base32(d)}
+          role="button"
+          tabindex="0"
+          onpointerdown={(e) => down(e, d)}
+        >
+          {#each draft.filter((s) => sameId(s.device, d)) as s (s.screen)}
+            <rect
+              x={s.rect_mm.x}
+              y={s.rect_mm.y}
+              width={s.rect_mm.w}
+              height={s.rect_mm.h}
+              rx={Math.max(6, scale * 0.01)}
+              role="button"
+              tabindex="0"
+              class:selected={selectedKey === screenKey(s)}
+              onpointerdown={() => selectScreen(s)}
+              onclick={() => selectScreen(s)}
+              onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectScreen(s)}
+            />
+            <text
+              x={s.rect_mm.x + s.rect_mm.w / 2}
+              y={s.rect_mm.y + s.rect_mm.h * 0.56}
+              class="res"
+              font-size={scale / 46}
+            >
+              {s.px_width}×{s.px_height}
+            </text>
+            <text
+              x={s.rect_mm.x + s.rect_mm.w / 2}
+              y={s.rect_mm.y + s.rect_mm.h * 0.56 + scale / 28}
+              class="dims"
+              font-size={scale / 58}
+            >
+              {Math.round(s.rect_mm.w)}×{Math.round(s.rect_mm.h)} mm
+            </text>
+          {/each}
+          <text
+            x={b.x + Math.max(10, scale * 0.014)}
+            y={b.y + Math.max(16, scale * 0.025)}
+            class="name"
+            font-size={scale / 38}
+          >
+            {daemon.nameOf(d)}{me && sameId(d, me) && sourceOnly ? ` (${t.layout.sourceOnly})` : ''}
+          </text>
+        </g>
+      {/each}
+    </svg>
+  </div>
+
   {#if selectedKey}
-    <div class="card row" style="margin-top:8px" data-testid="screen-size-editor">
+    <div class="card warm row" style="margin-top:12px" data-testid="screen-size-editor">
       <strong>{t.layout.selectedScreen}:</strong>
-      <label>{t.layout.widthMm} <input type="number" min="20" max="5000" bind:value={widthMm} style="width:88px" /></label>
-      <label>{t.layout.heightMm} <input type="number" min="20" max="5000" bind:value={heightMm} style="width:88px" /></label>
-      <button onclick={applySize}>{t.layout.applySize}</button>
+      <label>
+        {t.layout.widthMm}
+        <input type="number" min="20" max="5000" bind:value={widthMm} style="width:92px" />
+      </label>
+      <label>
+        {t.layout.heightMm}
+        <input type="number" min="20" max="5000" bind:value={heightMm} style="width:92px" />
+      </label>
+      <button type="button" onclick={applySize}>{t.layout.applySize}</button>
     </div>
   {/if}
-  <div class="row" style="margin-top:8px">
-    <button class="primary" disabled={!dirty} onclick={save} data-testid="save-layout">{t.common.save}</button>
-    {#if saved}<span class="muted">{t.layout.saved}</span>{/if}
+
+  <div class="row" style="margin-top:12px">
+    <button type="button" class="primary" disabled={!dirty} onclick={save} data-testid="save-layout">
+      <Icon name="check" size={15} />
+      {t.common.save}
+    </button>
+    {#if saved}
+      <span class="pill ok">{t.layout.saved}</span>
+    {/if}
   </div>
 {/if}
 
 <style>
+  .canvas-frame {
+    padding: 8px;
+    border-radius: 16px;
+    border: 1.5px solid var(--line);
+    background: var(--sky);
+    box-shadow: var(--shadow-sm);
+  }
+
   .editor {
+    display: block;
     width: 100%;
     height: 420px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    background: linear-gradient(180deg, var(--sky) 0%, var(--bg) 100%);
+    border: 1.5px solid var(--line);
+    border-radius: 11px;
     touch-action: none;
     user-select: none;
   }
+
   .device rect {
     fill: var(--screen);
-    stroke: var(--accent);
-    stroke-width: 1.5;
+    stroke: var(--line);
+    stroke-width: 3;
+    vector-effect: non-scaling-stroke;
     cursor: grab;
+    transition: fill 120ms ease;
   }
+
   .device.me rect {
     fill: var(--screen-me);
   }
+
   .device.paused rect {
     fill: var(--screen-paused);
-    opacity: 0.6;
+    opacity: 0.65;
+    stroke-dasharray: 6 4;
   }
+
   .device rect.selected {
-    stroke-width: 3;
+    stroke: var(--amber);
+    stroke-width: 4;
   }
+
   .device text {
     fill: var(--text);
     text-anchor: middle;
     dominant-baseline: middle;
     pointer-events: none;
   }
+
   .device text.name {
     text-anchor: start;
-    font-weight: 600;
+    font-weight: 800;
+  }
+
+  .device text.res {
+    font-weight: 700;
+    font-family: var(--font-mono);
+  }
+
+  .device text.dims {
+    fill: var(--muted);
+    font-family: var(--font-mono);
   }
 </style>

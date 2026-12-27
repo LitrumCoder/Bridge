@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Hint from '../components/Hint.svelte';
+  import Icon from '../components/Icon.svelte';
+  import SkyArt from '../components/SkyArt.svelte';
   import { base32 } from '../lib/base32';
   import { daemon } from '../lib/daemon.svelte';
   import { settings } from '../lib/settings.svelte';
@@ -25,20 +28,28 @@
   }
 </script>
 
-<h1>{t.midi.title}</h1>
+<h1>
+  <Icon name="midi" size={23} />
+  {t.midi.title}
+</h1>
 
 {#if daemon.caps?.os === 'windows'}
-  <div class="card" data-testid="loopmidi-hint">
-    <strong>{t.midi.loopMidiTitle}</strong>
-    <p class="muted" style="margin:6px 0 0">{t.midi.loopMidiHint}</p>
+  <div class="card warm" data-testid="loopmidi-hint">
+    <div class="row">
+      <Icon name="info" size={16} />
+      <strong>{t.midi.loopMidiTitle}</strong>
+      <Hint term="loopMidi" />
+    </div>
+    <p class="muted" style="margin:6px 0 0;font-size:13px">{t.midi.loopMidiHint}</p>
   </div>
 {/if}
 
 {#if daemon.daemonSettings}
   {@const cfg = daemon.daemonSettings}
   <div class="card row" data-testid="midi-jitter">
-    <label>
-      <strong>{t.midi.jitterBuffer}:</strong> {cfg.midi_buffer_ms} ms
+    <label class="jitter-label">
+      <strong>{t.midi.jitterBuffer}:</strong>
+      <span class="pill honey mono">{cfg.midi_buffer_ms} ms</span>
       <input
         type="range"
         min="0"
@@ -48,13 +59,14 @@
         aria-label={t.midi.jitterBuffer}
       />
     </label>
-    <label>
+    <span class="spacer"></span>
+    <label class="adaptive-check">
       <input
         type="checkbox"
         checked={cfg.midi_adaptive}
         onchange={(e) => saveJitter(cfg.midi_buffer_ms, (e.currentTarget as HTMLInputElement).checked)}
       />
-      {t.midi.adaptive}
+      <span>{t.midi.adaptive}</span>
     </label>
   </div>
 {/if}
@@ -63,35 +75,71 @@
 {#if daemon.midiPorts.length === 0}
   <p class="muted">{t.midi.noLocalPorts}</p>
 {:else}
-  <div class="card">
+  <div class="card col">
     {#each daemon.midiPorts as p (p.name + p.is_input)}
-      <label class="row" style="padding:4px 0">
+      <label class="port-row">
         <input type="checkbox" checked={p.shared} onchange={() => togglePort(p.name)} />
-        <span>{p.name}</span>
-        <span class="muted">({p.is_input ? t.midi.inputPort : t.midi.outputPort})</span>
+        <strong class="mono">{p.name}</strong>
+        <span class="pill soft">{p.is_input ? t.midi.inputPort : t.midi.outputPort}</span>
       </label>
     {/each}
   </div>
 {/if}
 
-<h2>{t.midi.title}</h2>
+<h2>{t.midi.streamsTitle}</h2>
 {#if daemon.midi.length === 0}
-  <p class="muted">{t.midi.none}</p>
+  <div class="empty-card">
+    <SkyArt variant="empty-cloud" width={136} />
+    <p class="muted" style="margin:0">{t.midi.none}</p>
+  </div>
 {:else}
-  <table>
-    <thead>
-      <tr><th>{t.midi.port}</th><th></th><th>{t.midi.events}</th><th>{t.midi.late}</th><th>{t.midi.latency}</th></tr>
-    </thead>
-    <tbody>
-      {#each daemon.midi as m (base32(m.device) + m.port + m.to_instrument)}
+  <div class="card" style="padding:0;overflow:hidden">
+    <table>
+      <thead>
         <tr>
-          <td>{daemon.nameOf(m.device)} #{m.port}</td>
-          <td class="muted">{m.to_instrument ? t.midi.toInstrument : t.midi.fromInstrument}</td>
-          <td>{m.events}</td>
-          <td>{m.late} ({m.events > 0 ? ((m.late / m.events) * 100).toFixed(1) : '0.0'}%)</td>
-          <td>{((m.min_transit_us + m.buffer_us) / 1000).toFixed(1)} ms</td>
+          <th>{t.midi.port}</th>
+          <th></th>
+          <th>{t.midi.events}</th>
+          <th>{t.midi.late}</th>
+          <th>{t.midi.latency}</th>
         </tr>
-      {/each}
-    </tbody>
-  </table>
+      </thead>
+      <tbody>
+        {#each daemon.midi as m (base32(m.device) + m.port + m.to_instrument)}
+          <tr>
+            <td><strong>{daemon.nameOf(m.device)}</strong> <span class="mono muted">#{m.port}</span></td>
+            <td class="muted">{m.to_instrument ? t.midi.toInstrument : t.midi.fromInstrument}</td>
+            <td class="mono">{m.events}</td>
+            <td class="mono">
+              {m.late}
+              <span class="muted">({m.events > 0 ? ((m.late / m.events) * 100).toFixed(1) : '0.0'}%)</span>
+            </td>
+            <td class="mono"><strong>{((m.min_transit_us + m.buffer_us) / 1000).toFixed(1)} ms</strong></td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
 {/if}
+
+<style>
+  .jitter-label {
+    gap: 10px;
+  }
+
+  .adaptive-check {
+    padding: 5px 10px;
+    border-radius: 9px;
+    background: var(--panel-warm);
+    border: 1px solid var(--line-soft);
+    font-weight: 600;
+  }
+
+  .port-row {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--panel-warm);
+    border: 1px solid var(--line-soft);
+    cursor: pointer;
+  }
+</style>
