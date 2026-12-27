@@ -52,20 +52,20 @@
     <string name="devices_code_label">6-значный код</string>
     <string name="devices_pair_by_code">Связать по коду</string>
     <string name="devices_pair_uri_label">Ссылка bridge://pair?fp=…</string>
-    <string name="devices_pair_target_preview">Цель: %1$s (%2$s)</string>
+    <string name="devices_pair_target_preview">Устройство: %1$s (%2$s)</string>
     <string name="devices_pair_by_qr">Связать по QR-ссылке</string>
     <string name="devices_nearby_header">Рядом (%1$d)</string>
     <string name="devices_nearby_empty">Устройства по mDNS и UDP-маяку пока не найдены.</string>
     <string name="devices_no_addr">нет адреса</string>
     <string name="devices_paired_header">Связанные устройства (%1$d)</string>
     <string name="devices_paired_empty">Пока нет связанных устройств. Подключите ПК, чтобы управлять звуком, медиа, питанием и файлами.</string>
-    <string name="devices_online">онлайн</string>
-    <string name="devices_offline">офлайн</string>
+    <string name="devices_online">в сети</string>
+    <string name="devices_offline">не в сети</string>
     <string name="devices_pairing_code_title">Код сопряжения</string>
     <string name="devices_pairing_expires">Истекает через %1$d с</string>
     <string name="devices_incoming_pair_title">Входящий запрос сопряжения</string>
     <string name="devices_incoming_pair_sas">Код SAS: %1$s</string>
-    <string name="devices_incoming_pair_hint">Убедитесь, что этот 8-значный SAS совпадает с экраном %1$s перед подтверждением.</string>
+    <string name="devices_incoming_pair_hint">Сверьте этот 8-символьный код SAS с экраном %1$s перед подтверждением.</string>
     <string name="devices_request_pair">Связать</string>
 
     <string name="fleet_remote_title">Пульт управления ПК</string>
@@ -110,7 +110,7 @@
     <string name="doctor_vpn_warning">Обнаружен VPN-маршрут по умолчанию (%1$s). Включите обход локальной сети (LAN bypass), если устройства не видны.</string>
     <string name="doctor_no_issues">Сетевых проблем не обнаружено.</string>
 
-    <string name="touchpad_target_title">Целевой компьютер</string>
+    <string name="touchpad_target_title">Компьютер для управления</string>
     <string name="touchpad_empty_hint">Свяжите и подключите компьютер, чтобы использовать удалённый тачпад и клавиатуру.</string>
     <string name="touchpad_no_target">Устройство не выбрано</string>
     <string name="touchpad_gesture_hint">1 палец: курсор или клик • 2 пальца: прокрутка или ПКМ</string>
@@ -127,7 +127,7 @@
     <string name="files_change_folder">Сменить папку</string>
     <string name="files_send_btn">Отправить файлы</string>
     <string name="files_transfers_header">Передачи (%1$d)</string>
-    <string name="files_empty_hint">Передач пока нет. Нажмите «Отправить файлы» или поделитесь из любого приложения через «Поделиться -&gt; Bridge».</string>
+    <string name="files_empty_hint">Передач пока нет. Нажмите «Отправить файлы» или поделитесь из любого приложения через «Поделиться → Bridge».</string>
     <string name="files_sending">Отправка</string>
     <string name="files_receiving">Получение</string>
     <string name="files_incoming_banner">Входящие файлы (%1$d, %2$s)</string>
@@ -161,7 +161,7 @@
     <string name="settings_license_holder">Владелец: %1$s</string>
     <string name="settings_license_devices_unlimited">Одновременно устройств: без ограничений</string>
     <string name="settings_license_devices_limit">Одновременно устройств: до %1$d</string>
-    <string name="settings_license_expired_hint">Срок лицензии истёк; Bridge мягко перешёл на Free (до 2 устройств, базовые функции работают).</string>
+    <string name="settings_license_expired_hint">Срок лицензии истёк — Bridge мягко перешёл на Free (до 2 устройств, базовые функции работают).</string>
     <string name="settings_license_key_label">Ключ BRIDGE-PRO-…</string>
     <string name="settings_license_activate">Активировать</string>
     <string name="settings_license_clear">Сбросить ключ</string>

@@ -127,7 +127,7 @@
     <string name="files_change_folder">Change folder</string>
     <string name="files_send_btn">Send files</string>
     <string name="files_transfers_header">Transfers (%1$d)</string>
-    <string name="files_empty_hint">No file transfers yet. Tap Send files or share anything from another app via Android Share -&gt; Bridge.</string>
+    <string name="files_empty_hint">No file transfers yet. Tap Send files or share anything from another app via Android Share → Bridge.</string>
     <string name="files_sending">Sending</string>
     <string name="files_receiving">Receiving</string>
     <string name="files_incoming_banner">Incoming files (%1$d, %2$s)</string>
@@ -161,7 +161,7 @@
     <string name="settings_license_holder">Holder: %1$s</string>
     <string name="settings_license_devices_unlimited">Simultaneous devices: Unlimited</string>
     <string name="settings_license_devices_limit">Simultaneous devices: up to %1$d</string>
-    <string name="settings_license_expired_hint">Your previous license expired; Bridge softly switched to Free (2 devices, core sharing unlocked).</string>
+    <string name="settings_license_expired_hint">Your previous license expired — Bridge softly switched to Free (2 devices, core sharing unlocked).</string>
     <string name="settings_license_key_label">BRIDGE-PRO-… license key</string>
     <string name="settings_license_activate">Activate key</string>
     <string name="settings_license_clear">Clear key</string>
