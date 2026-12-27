@@ -421,6 +421,7 @@ dependencies = [
  "bridge-feature-input",
  "bridge-feature-midi",
  "bridge-ipc",
+ "bridge-license",
  "bridge-platform",
  "bridge-protocol",
  "bridge-transport",
@@ -502,6 +503,7 @@ dependencies = [
  "bridge-feature-files",
  "bridge-feature-input",
  "bridge-ipc",
+ "bridge-license",
  "bridge-platform",
  "bridge-protocol",
  "bridge-transport",
@@ -527,6 +529,16 @@ dependencies = [
  "tokio",
  "tracing",
  "widestring",
+]
+
+[[package]]
+name = "bridge-license"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3489,6 +3501,8 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "bridge-license",
+ "ring",
  "serde",
  "serde_json",
  "toml",

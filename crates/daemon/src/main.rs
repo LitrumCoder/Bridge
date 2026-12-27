@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bridge_core::input::RouterEvent;
 use bridge_core::midi::JitterConfig;
 use bridge_daemon::{
-    AUTOSTART_ID, LogLayer, NodeBuilder, NodeEvent, Services, TrustStore, autostart,
+    AUTOSTART_ID, LicenseStore, LogLayer, NodeBuilder, NodeEvent, Services, TrustStore, autostart,
     bind_transport, config, ipc_handler, transfer_entry,
 };
 use bridge_discovery::MdnsDiscovery;
@@ -208,6 +208,15 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
     let id = identity.id();
     let trust =
         TrustStore::open(&data_dir.join("trust.toml")).map_err(|e| format!("trust store: {e}"))?;
+    let license = LicenseStore::open(&data_dir.join("license.toml"))
+        .map_err(|e| format!("license store: {e}"))?;
+    let license_status = license.status();
+    info!(
+        tier = %license_status.tier,
+        trial_days_left = license_status.trial_days_left,
+        max_devices = license_status.max_devices,
+        "license initialized"
+    );
 
     let config_path = data_dir.join("config.toml");
     let mut cfg = config::load(&config_path);
@@ -241,6 +250,7 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
         bind_transport(args.listen, identity, trust.clone()).map_err(|e| e.to_string())?;
     let profiles_path = data_dir.join("profiles.toml");
     let mut builder = NodeBuilder::new(name.clone(), trust)
+        .license(license)
         .hide_name(settings.hide_name)
         .profiles(
             bridge_daemon::profiles::load(&profiles_path),

@@ -24,6 +24,7 @@ bridge-feature-clipboard.workspace = true
 bridge-feature-files.workspace = true
 bridge-feature-midi.workspace = true
 bridge-ipc.workspace = true
+bridge-license.workspace = true
 bytes.workspace = true
 clap.workspace = true
 directories = "6.0.0"

@@ -2,6 +2,7 @@
 //! Unix socket elsewhere, frames of `u32 LE length ‖ postcard`. Only the current user
 //! can connect.
 
+mod license;
 mod status;
 mod transport;
 
@@ -11,6 +12,7 @@ use bridge_protocol::DeviceId;
 use bridge_protocol::control::ScreenPlacement;
 use serde::{Deserialize, Serialize};
 
+pub use license::LicenseStatusDto;
 pub use status::{NodeStatus, PeerStatus};
 pub use transport::{IpcClient, IpcError, IpcHandler, IpcServer, default_endpoint};
 
@@ -101,6 +103,12 @@ pub enum Request {
         device: Option<String>,
     },
     InjectFallback(FallbackInput),
+    // --- monetization-eng ---
+    GetLicense,
+    ActivateLicense {
+        key: String,
+    },
+    ClearLicense,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,6 +252,8 @@ pub enum Response {
     Settings(DaemonSettings),
     Capabilities(PlatformCaps),
     MidiPorts(Vec<MidiPortInfo>),
+    // --- monetization-eng ---
+    License(LicenseStatusDto),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

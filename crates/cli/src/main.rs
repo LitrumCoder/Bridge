@@ -1,5 +1,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod license;
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
@@ -114,6 +116,11 @@ enum Command {
     Profile {
         #[command(subcommand)]
         action: ProfileAction,
+    },
+    /// Manage the offline Bridge Pro / Team license and trial status.
+    License {
+        #[command(subcommand)]
+        action: license::LicenseAction,
     },
     /// Stop the daemon.
     Shutdown,
@@ -232,6 +239,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             addr,
             device: DeviceId::from_base32(&device_id).ok_or("invalid device id")?,
         },
+        Command::License { action } => license::to_request(action),
         Command::Shutdown => Request::Shutdown,
         Command::Send {
             device,
@@ -641,6 +649,7 @@ fn print_response(response: Response, as_json: bool) -> Result<(), String> {
                 }
             }
         }
+        Response::License(status) => license::print_license(&status, as_json),
         Response::Nearby(list) => {
             if as_json {
                 let list: Vec<_> = list

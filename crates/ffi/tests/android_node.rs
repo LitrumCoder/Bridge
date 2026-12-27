@@ -441,3 +441,41 @@ fn two_ffi_nodes_pair_and_exchange_clipboard_and_files() {
     node_a.shutdown();
     node_b.shutdown();
 }
+
+#[test]
+fn ffi_node_exposes_license_trial_activate_and_clear() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let events = Arc::new(RecordingListener::default());
+
+    let node = BridgeNode::start(
+        FfiConfig {
+            name: "Phone-Lic".into(),
+            data_dir: root.join("data").to_string_lossy().into_owned(),
+            incoming_dir: root.join("in").to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        events,
+    )
+    .unwrap();
+
+    let status = node.license_status();
+    assert_eq!(status.tier, "trial");
+    assert!(status.active);
+    assert_eq!(status.trial_days_left, 14);
+    assert_eq!(status.max_devices, 0);
+    assert!(status.fleet_control_enabled);
+    assert!(status.advanced_midi_enabled);
+    assert!(!status.expired);
+
+    assert!(node.activate_license("BRIDGE-PRO-bad.key".into()).is_err());
+
+    let cleared = node.clear_license();
+    assert_eq!(cleared.tier, "trial");
+    assert!(cleared.active);
+
+    node.shutdown();
+}

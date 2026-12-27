@@ -1,0 +1,16 @@
+[package]
+name = "bridge-license"
+description = "Offline Ed25519 license verification and fair tier gating for Bridge."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+ring = "0.17.14"
+serde.workspace = true
+serde_json = "1.0.154"
+thiserror.workspace = true
+
+[lints]
+workspace = true

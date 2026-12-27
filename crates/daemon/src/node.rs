@@ -30,8 +30,12 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::bulk::BulkHub;
+use crate::license_store::LicenseStore;
 use crate::pairing_uri::PairingInvite;
 use crate::trust::{ALL_PERMISSIONS, TrustStore, TrustedPeer};
+
+/// Message reported when a 3rd simultaneous peer connection is softly gated on the Free tier.
+pub const FREE_DEVICE_LIMIT_MSG: &str = "Bridge Free supports up to 2 simultaneous devices; activate Bridge Pro (`bridge license activate <KEY>`) for unlimited devices";
 
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 const STABLE_CONNECTION: Duration = Duration::from_secs(10);
@@ -114,6 +118,7 @@ pub struct NodeBuilder {
     bulk: Arc<BulkHub>,
     profiles: Vec<NetworkProfile>,
     profiles_path: Option<std::path::PathBuf>,
+    license: Option<Arc<LicenseStore>>,
 }
 
 impl NodeBuilder {
@@ -134,7 +139,14 @@ impl NodeBuilder {
             bulk: Arc::default(),
             profiles: Vec::new(),
             profiles_path: None,
+            license: None,
         }
+    }
+
+    /// Attaches a persistent offline license / trial store for tier entitlements.
+    pub fn license(mut self, license: Arc<LicenseStore>) -> Self {
+        self.license = Some(license);
+        self
     }
 
     /// Saved network profiles, and where to keep them when they change.
@@ -244,6 +256,7 @@ impl NodeBuilder {
             layout: core.layout().cloned(),
             network_profile: None,
         }));
+        let license = self.license.unwrap_or_else(LicenseStore::in_memory);
         let handle = NodeHandle {
             inner: Arc::new(Inner {
                 input: input_tx.clone(),
@@ -252,6 +265,7 @@ impl NodeBuilder {
                 status: status.clone(),
                 transport: transport.clone(),
                 trust: self.trust.clone(),
+                license: license.clone(),
                 next_conn: Mutex::new(0),
                 dials: Mutex::new(HashMap::new()),
                 nearby: Mutex::new(HashMap::new()),
@@ -273,6 +287,7 @@ impl NodeBuilder {
             connected: connected_tx,
             status,
             trust: self.trust.clone(),
+            license,
             machine: DeviceStateMachine::new(self.profiles),
             profiles_path: self.profiles_path,
             node: Arc::downgrade(&handle.inner),
@@ -313,6 +328,7 @@ struct Inner {
     status: Arc<Mutex<NodeStatus>>,
     transport: Arc<QuicTransport>,
     trust: Arc<TrustStore>,
+    license: Arc<LicenseStore>,
     next_conn: Mutex<u64>,
     dials: Mutex<HashMap<DeviceId, (SocketAddr, JoinHandle<()>)>>,
     nearby: Mutex<HashMap<DeviceId, Discovered>>,
@@ -351,6 +367,14 @@ impl NodeHandle {
 
     pub fn trust(&self) -> &Arc<TrustStore> {
         &self.inner.trust
+    }
+
+    pub fn license(&self) -> &Arc<LicenseStore> {
+        &self.inner.license
+    }
+
+    pub fn connected_count(&self) -> usize {
+        self.inner.connected.borrow().len()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<NodeEvent> {
@@ -792,6 +816,7 @@ fn preferred_addr(addrs: &[SocketAddr]) -> Option<SocketAddr> {
 
 async fn dial_loop(node: NodeHandle, addr: SocketAddr, peer: DeviceId) {
     let mut backoff = Duration::from_millis(250);
+    let mut limit_warned = false;
     loop {
         // Never race a connection the peer already has with us.
         let mut connected = node.inner.connected.clone();
@@ -805,6 +830,19 @@ async fn dial_loop(node: NodeHandle, addr: SocketAddr, peer: DeviceId) {
         if node.inner.input.is_closed() || node.is_left() {
             return;
         }
+        if !node
+            .inner
+            .license
+            .allows_peer_count(node.connected_count() + 1)
+        {
+            if !limit_warned {
+                warn!(%peer, "{FREE_DEVICE_LIMIT_MSG}");
+                limit_warned = true;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        limit_warned = false;
         let started = Instant::now();
         let result = node
             .inner
@@ -1072,6 +1110,7 @@ struct Driver {
     connected: watch::Sender<HashSet<DeviceId>>,
     status: Arc<Mutex<NodeStatus>>,
     trust: Arc<TrustStore>,
+    license: Arc<LicenseStore>,
     machine: DeviceStateMachine,
     profiles_path: Option<std::path::PathBuf>,
     node: std::sync::Weak<Inner>,
@@ -1127,6 +1166,20 @@ impl Driver {
             } => {
                 let peer = conn.peer();
                 let trusted = self.trust.get(&peer);
+                let connected_peers = self.core.peers().len();
+                if trusted.is_some()
+                    && !self.core.peers().iter().any(|p| p.id == peer)
+                    && !self.license.allows_peer_count(connected_peers + 1)
+                {
+                    warn!(%peer, connected_peers, "{FREE_DEVICE_LIMIT_MSG}");
+                    conn.close(CloseCode::RATE_LIMITED, FREE_DEVICE_LIMIT_MSG);
+                    let _ = closed.send(CloseInfo {
+                        by: ClosedBy::Local,
+                        code: Some(CloseCode::RATE_LIMITED),
+                        reason: FREE_DEVICE_LIMIT_MSG.to_owned(),
+                    });
+                    return;
+                }
                 let mut writers = HashMap::new();
                 writers.insert(ChannelClass::Control, control);
                 tokio::spawn(accept_streams(id, conn.clone(), self.input.clone()));
@@ -1289,6 +1342,21 @@ impl Driver {
                         CoreEvent::PeerUp(_) | CoreEvent::PeerDown { .. } | CoreEvent::Clock { .. }
                     );
                     self.on_event(&event);
+                    if let CoreEvent::PeerUp(ref p) = event
+                        && !self.license.allows_peer_count(self.core.peers().len())
+                    {
+                        warn!(peer = %p.id, "{FREE_DEVICE_LIMIT_MSG}");
+                        let to_close: Vec<ConnId> = self
+                            .conns
+                            .iter()
+                            .filter(|(_, e)| e.conn.peer() == p.id)
+                            .map(|(cid, _)| *cid)
+                            .collect();
+                        for cid in to_close {
+                            self.core
+                                .close(cid, CloseCode::RATE_LIMITED, FREE_DEVICE_LIMIT_MSG);
+                        }
+                    }
                     if peers_changed {
                         self.refresh_status();
                     }

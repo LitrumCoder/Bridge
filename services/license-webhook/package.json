@@ -1,0 +1,19 @@
+{
+  "name": "bridge-license-webhook",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Automatic Ed25519 offline license issuance webhook server for Bridge (Cloudflare Workers + Node 22+).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "start": "node src/node-server.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

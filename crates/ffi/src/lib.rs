@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 use bridge_core::state::{NetworkFingerprint, StateCommand};
 use bridge_core::{CoreEvent, PairingSecret};
 use bridge_daemon::{
-    NodeBuilder, NodeEvent, NodeHandle, TrustStore, bind_transport, parse_pairing_uri, profiles,
+    LicenseStore, NodeBuilder, NodeEvent, NodeHandle, TrustStore, bind_transport,
+    parse_pairing_uri, profiles,
 };
 use bridge_discovery::{DiscoveryEvent, MdnsDiscovery};
 use bridge_feature_clipboard::{ClipboardConfig, ClipboardFeature};
 use bridge_feature_files::{
     Direction, FilesConfig, FilesEvent, FilesFeature, FilesHandle, TransferState, TransferStatus,
 };
+use bridge_ipc::LicenseStatusDto;
 use bridge_protocol::control::DeviceState;
 use bridge_protocol::input::{HidUsage, MouseButton};
 use bridge_protocol::{DeviceId, FeatureId, PermissionId, Platform};
@@ -127,6 +129,37 @@ pub struct FfiProfile {
     pub auto_join: bool,
     pub networks: u32,
     pub current: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct LicenseStatus {
+    pub tier: String,
+    pub active: bool,
+    pub holder: Option<String>,
+    pub license_id: Option<String>,
+    pub expires_at: Option<u64>,
+    pub trial_days_left: u32,
+    pub max_devices: u32,
+    pub fleet_control_enabled: bool,
+    pub advanced_midi_enabled: bool,
+    pub expired: bool,
+}
+
+impl From<LicenseStatusDto> for LicenseStatus {
+    fn from(dto: LicenseStatusDto) -> Self {
+        Self {
+            tier: dto.tier,
+            active: dto.active,
+            holder: dto.holder,
+            license_id: dto.license_id,
+            expires_at: dto.expires_at,
+            trial_days_left: dto.trial_days_left,
+            max_devices: dto.max_devices,
+            fleet_control_enabled: dto.fleet_control_enabled,
+            advanced_midi_enabled: dto.advanced_midi_enabled,
+            expired: dto.expired,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -242,6 +275,8 @@ impl BridgeNode {
         let device_id = identity.id();
         let trust = TrustStore::open(&data_dir.join("trust.toml"))
             .map_err(|e| FfiError::msg(format!("trust store: {e}")))?;
+        let license = LicenseStore::open(&data_dir.join("license.toml"))
+            .map_err(|e| FfiError::msg(format!("license store: {e}")))?;
         let profiles_path = data_dir.join("profiles.toml");
         let saved_profiles = profiles::load(&profiles_path);
 
@@ -256,6 +291,7 @@ impl BridgeNode {
             let transport = bind_transport(listen, identity, trust.clone())
                 .map_err(|e| FfiError::msg(format!("transport: {e}")))?;
             let mut builder = NodeBuilder::new(config.name.clone(), trust)
+                .license(license)
                 .platform(Platform::ANDROID)
                 .hide_name(config.hide_name)
                 .profiles(saved_profiles, Some(profiles_path));
@@ -618,6 +654,22 @@ impl BridgeNode {
         let peer = resolve_peer(&self.node, &device_id)?;
         self.touchpad.release_all(peer);
         Ok(())
+    }
+
+    pub fn license_status(&self) -> LicenseStatus {
+        self.node.license().status().into()
+    }
+
+    pub fn activate_license(&self, key: String) -> Result<LicenseStatus, FfiError> {
+        self.node
+            .license()
+            .activate(&key)
+            .map(LicenseStatus::from)
+            .map_err(|e| FfiError::msg(e.to_string()))
+    }
+
+    pub fn clear_license(&self) -> LicenseStatus {
+        self.node.license().clear().into()
     }
 
     pub fn shutdown(&self) {

@@ -4,6 +4,7 @@
 pub mod autostart;
 mod bulk;
 pub mod config;
+pub mod license_store;
 pub mod logbuf;
 mod node;
 mod pairing_uri;
@@ -30,8 +31,12 @@ use bridge_protocol::{DeviceId, PermissionId};
 use bridge_transport::ExpectedPeer;
 use tokio::sync::{Notify, broadcast};
 
+pub use license_store::LicenseStore;
 pub use logbuf::{LogBuffer, LogLayer};
-pub use node::{LocalSender, NodeBuilder, NodeError, NodeEvent, NodeHandle, bind_transport};
+pub use node::{
+    FREE_DEVICE_LIMIT_MSG, LocalSender, NodeBuilder, NodeError, NodeEvent, NodeHandle,
+    bind_transport,
+};
 pub use pairing_uri::{PairingInvite, QrPayload, parse_pairing_uri};
 pub use trust::{ALL_PERMISSIONS, TrustStore, TrustedPeer, unix_now};
 
@@ -241,6 +246,11 @@ async fn handle_request(
             if node.trust().get(&device).is_none() {
                 return Response::Error(format!("device {device} is not paired; pair it first"));
             }
+            if !node.is_connected(&device)
+                && !node.license().allows_peer_count(node.connected_count() + 1)
+            {
+                return Response::Error(FREE_DEVICE_LIMIT_MSG.to_owned());
+            }
             node.dial(addr, device);
             Response::Ok
         }
@@ -385,6 +395,13 @@ async fn handle_request(
             shutdown.notify_one();
             Response::Ok
         }
+        // --- monetization-eng ---
+        Request::GetLicense => Response::License(node.license().status()),
+        Request::ActivateLicense { key } => match node.license().activate(&key) {
+            Ok(status) => Response::License(status),
+            Err(e) => Response::Error(e.to_string()),
+        },
+        Request::ClearLicense => Response::License(node.license().clear()),
     }
 }
 

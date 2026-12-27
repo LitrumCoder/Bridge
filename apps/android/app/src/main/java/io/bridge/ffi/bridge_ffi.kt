@@ -705,7 +705,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_accept_transfer(
     ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_activate_license(
+    ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_cancel_transfer(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_clear_license(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_close_pairing(
     ): Int
@@ -716,6 +720,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_devices(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_forget_profile(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_license_status(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_nearby(
     ): Int
@@ -806,8 +812,12 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_bridge_ffi_fn_method_bridgenode_accept_transfer(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_activate_license(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_cancel_transfer(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_clear_license(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_close_pairing(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_bridge_ffi_fn_method_bridgenode_connect_manual(`ptr`: Long,`deviceId`: RustBuffer.ByValue,`addr`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -818,6 +828,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_forget_profile(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_license_status(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_nearby(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_open_pairing(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1003,7 +1015,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_accept_transfer() and 0xFFFF) != 11176) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_activate_license() and 0xFFFF) != 55304) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_cancel_transfer() and 0xFFFF) != 10815) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_clear_license() and 0xFFFF) != 14698) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_close_pairing() and 0xFFFF) != 43189) {
@@ -1019,6 +1037,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_forget_profile() and 0xFFFF) != 49122) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_license_status() and 0xFFFF) != 32734) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_nearby() and 0xFFFF) != 64846) {
@@ -1893,7 +1914,11 @@ public interface BridgeNodeInterface {
     
     fun `acceptTransfer`(`id`: kotlin.String)
     
+    fun `activateLicense`(`key`: kotlin.String): LicenseStatus
+    
     fun `cancelTransfer`(`id`: kotlin.String)
+    
+    fun `clearLicense`(): LicenseStatus
     
     fun `closePairing`()
     
@@ -1904,6 +1929,8 @@ public interface BridgeNodeInterface {
     fun `devices`(): List<FfiPeer>
     
     fun `forgetProfile`(`name`: kotlin.String): kotlin.Boolean
+    
+    fun `licenseStatus`(): LicenseStatus
     
     fun `nearby`(): List<FfiNearby>
     
@@ -2074,6 +2101,21 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     
 
     
+    @Throws(FfiException::class)override fun `activateLicense`(`key`: kotlin.String): LicenseStatus {
+            return FfiConverterTypeLicenseStatus.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_activate_license(
+        it,
+        
+        FfiConverterString.lower(`key`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `cancelTransfer`(`id`: kotlin.String)
         = 
     callWithHandle {
@@ -2085,6 +2127,19 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
 }
     }
     
+    
+
+    override fun `clearLicense`(): LicenseStatus {
+            return FfiConverterTypeLicenseStatus.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_clear_license(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     override fun `closePairing`()
@@ -2149,6 +2204,19 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
         it,
         
         FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `licenseStatus`(): LicenseStatus {
+            return FfiConverterTypeLicenseStatus.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_license_status(
+        it,
+        _status)
 }
     }
     )
@@ -3027,6 +3095,84 @@ public object FfiConverterTypeFfiTransfer: FfiConverterRustBuffer<FfiTransfer> {
             FfiConverterString.write(value.`state`, buf)
             FfiConverterSequenceString.write(value.`names`, buf)
             FfiConverterSequenceString.write(value.`savedPaths`, buf)
+    }
+}
+
+
+
+data class LicenseStatus (
+    var `tier`: kotlin.String
+    , 
+    var `active`: kotlin.Boolean
+    , 
+    var `holder`: kotlin.String?
+    , 
+    var `licenseId`: kotlin.String?
+    , 
+    var `expiresAt`: kotlin.ULong?
+    , 
+    var `trialDaysLeft`: kotlin.UInt
+    , 
+    var `maxDevices`: kotlin.UInt
+    , 
+    var `fleetControlEnabled`: kotlin.Boolean
+    , 
+    var `advancedMidiEnabled`: kotlin.Boolean
+    , 
+    var `expired`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLicenseStatus: FfiConverterRustBuffer<LicenseStatus> {
+    override fun read(buf: ByteBuffer): LicenseStatus {
+        return LicenseStatus(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LicenseStatus) = (
+            FfiConverterString.allocationSize(value.`tier`) +
+            FfiConverterBoolean.allocationSize(value.`active`) +
+            FfiConverterOptionalString.allocationSize(value.`holder`) +
+            FfiConverterOptionalString.allocationSize(value.`licenseId`) +
+            FfiConverterOptionalULong.allocationSize(value.`expiresAt`) +
+            FfiConverterUInt.allocationSize(value.`trialDaysLeft`) +
+            FfiConverterUInt.allocationSize(value.`maxDevices`) +
+            FfiConverterBoolean.allocationSize(value.`fleetControlEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`advancedMidiEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`expired`)
+    )
+
+    override fun write(value: LicenseStatus, buf: ByteBuffer) {
+            FfiConverterString.write(value.`tier`, buf)
+            FfiConverterBoolean.write(value.`active`, buf)
+            FfiConverterOptionalString.write(value.`holder`, buf)
+            FfiConverterOptionalString.write(value.`licenseId`, buf)
+            FfiConverterOptionalULong.write(value.`expiresAt`, buf)
+            FfiConverterUInt.write(value.`trialDaysLeft`, buf)
+            FfiConverterUInt.write(value.`maxDevices`, buf)
+            FfiConverterBoolean.write(value.`fleetControlEnabled`, buf)
+            FfiConverterBoolean.write(value.`advancedMidiEnabled`, buf)
+            FfiConverterBoolean.write(value.`expired`, buf)
     }
 }
 
