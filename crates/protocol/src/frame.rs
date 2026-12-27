@@ -90,7 +90,12 @@ impl FrameDecoder {
                 max: self.max_len,
             });
         }
-        let end = prefix + len as usize;
+        let end = prefix
+            .checked_add(len as usize)
+            .ok_or(DecodeError::FrameTooLarge {
+                len: len.into(),
+                max: self.max_len,
+            })?;
         if pending.len() < end {
             return Ok(None);
         }

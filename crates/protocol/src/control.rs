@@ -223,7 +223,14 @@ impl Validate for ServerHello {
 
 impl Validate for Reject {}
 impl Validate for DeviceStatus {}
-impl Validate for LayoutDigest {}
+impl Validate for LayoutDigest {
+    fn validate(&self) -> Result<(), DecodeError> {
+        if self.version.counter == u64::MAX {
+            return Err(DecodeError::Invalid("layout version counter out of range"));
+        }
+        Ok(())
+    }
+}
 impl Validate for LayoutRequest {}
 impl Validate for ClockPing {}
 impl Validate for Unpaired {}
@@ -267,6 +274,9 @@ impl Validate for ScreenPlacement {
 
 impl Validate for LayoutUpdate {
     fn validate(&self) -> Result<(), DecodeError> {
+        if self.version.counter == u64::MAX {
+            return Err(DecodeError::Invalid("layout version counter out of range"));
+        }
         let mut seen = HashSet::with_capacity(self.screens.len());
         for s in self.screens.iter() {
             s.validate()?;
@@ -429,11 +439,27 @@ mod tests {
         tiny.screens = BoundedVec::try_from_vec(vec![s]).unwrap();
         assert!(roundtrip(tiny.into()).is_err());
 
-        let mut scaled = ok;
+        let mut scaled = ok.clone();
         let mut s = screen(0, rect(0.0, 0.0, 600.0, 340.0));
         s.scale_permille = 100;
         scaled.screens = BoundedVec::try_from_vec(vec![s]).unwrap();
         assert!(roundtrip(scaled.into()).is_err());
+
+        let mut max_ver = ok;
+        max_ver.version.counter = u64::MAX;
+        assert!(roundtrip(max_ver.into()).is_err());
+        assert!(
+            roundtrip(
+                LayoutDigest {
+                    version: LayoutVersion {
+                        counter: u64::MAX,
+                        device: DeviceId([1; 32]),
+                    }
+                }
+                .into()
+            )
+            .is_err()
+        );
     }
 
     #[test]

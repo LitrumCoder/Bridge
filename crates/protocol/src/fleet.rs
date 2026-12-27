@@ -195,16 +195,27 @@ impl From<ControlResult> for FleetMessage {
 }
 
 /// Strictly validates a URL for `ControlCommand::OpenUrl`:
-/// - Only `http://` or `https://` schemes
+/// - Only lowercase `http://` or `https://` schemes
 /// - Length in `1..=MAX_URL_LEN`
-/// - No control characters (`\x00..=\x1f`, `\x7f`, C1), no whitespace/newlines, no backslashes or quotes
-/// - Non-empty valid host (hostname, IPv4, or bracketed IPv6 literal) and optional numeric port
+/// - No control chars (`Cc`), whitespace, Unicode Bidi / invisible format / tag / noncharacter
+///   codepoints, or shell/URI-unsafe metacharacters (`\`, `"`, `'`, `` ` ``, `<`, `>`, `|`, `;`,
+///   `$`, `^`, `{`, `}`)
+/// - Single optional userinfo without `@` or unsafe chars
+/// - Non-empty valid host (alphanumeric/IDN labels, IPv4, or strict RFC 4291 bracketed IPv6)
+///   and optional canonical numeric port (`1..=65535`, no leading zeros)
 pub fn validate_http_url(url: &str) -> Result<(), DecodeError> {
     if url.is_empty() || url.len() > MAX_URL_LEN {
         return Err(DecodeError::Invalid("url length out of range"));
     }
     for ch in url.chars() {
-        if ch.is_control() || ch.is_whitespace() || matches!(ch, '\\' | '"' | '<' | '>' | '`') {
+        if ch.is_control()
+            || ch.is_whitespace()
+            || is_forbidden_url_unicode(ch)
+            || matches!(
+                ch,
+                '\\' | '"' | '\'' | '<' | '>' | '`' | '|' | ';' | '$' | '^' | '{' | '}'
+            )
+        {
             return Err(DecodeError::Invalid("url contains forbidden character"));
         }
     }
@@ -219,8 +230,14 @@ pub fn validate_http_url(url: &str) -> Result<(), DecodeError> {
     }
     let host_port = match authority.rsplit_once('@') {
         Some((userinfo, hp)) => {
-            if userinfo.is_empty() {
-                return Err(DecodeError::Invalid("url userinfo is empty"));
+            if userinfo.is_empty() || userinfo.contains('@') {
+                return Err(DecodeError::Invalid("invalid url userinfo"));
+            }
+            if !userinfo.chars().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || matches!(c, '-' | '.' | '_' | '~' | '%' | ':' | '!' | '+' | '=')
+            }) {
+                return Err(DecodeError::Invalid("invalid character in url userinfo"));
             }
             hp
         }
@@ -234,11 +251,7 @@ pub fn validate_http_url(url: &str) -> Result<(), DecodeError> {
         let Some((ipv6, tail)) = after_open.split_once(']') else {
             return Err(DecodeError::Invalid("unclosed ipv6 literal in url"));
         };
-        if ipv6.is_empty()
-            || !ipv6
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-        {
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(DecodeError::Invalid("invalid ipv6 host in url"));
         }
         if !tail.is_empty() {
@@ -255,9 +268,12 @@ pub fn validate_http_url(url: &str) -> Result<(), DecodeError> {
         None => (host_port, None),
     };
     if host.is_empty()
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || !c.is_ascii())
+        || !host.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == '.'
+                || c == '-'
+                || (!c.is_ascii() && c.is_alphanumeric())
+        })
         || host
             .split('.')
             .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
@@ -270,8 +286,34 @@ pub fn validate_http_url(url: &str) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// Rejects Unicode Bidi override/isolate controls, invisible zero-width/BOM format
+/// characters, Unicode tag characters, and permanent noncharacters.
+fn is_forbidden_url_unicode(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xFDD0..=0xFDEF
+            | 0xE0000..=0xE007F
+    ) || (cp & 0xFFFF) >= 0xFFFE
+}
+
 fn validate_port(port: &str) -> Result<(), DecodeError> {
-    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+    if port.is_empty()
+        || port.len() > 5
+        || port.starts_with('0')
+        || !port.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(DecodeError::Invalid("invalid url port"));
     }
     let parsed: u16 = port
@@ -503,6 +545,32 @@ mod tests {
             "https://example.com/quote\"here",
             "https://example.com/<tag>",
             "https://example.com/`cmd`",
+            // Dangerous URI schemes
+            "data:text/html,<script>alert(1)</script>",
+            "cmd:/c calc.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "--flag=evil",
+            // Shell metacharacters
+            "https://example.com/$(whoami)",
+            "https://example.com/a;rm",
+            "https://example.com/a|cat",
+            "https://example.com/a'b",
+            "https://example.com/a{b}",
+            "https://example.com/a^b",
+            // Unicode Bidi override / isolate / zero-width / C1 controls / fullwidth separators
+            "https://example.com/\u{202E}exe.pdf",
+            "https://example.com/\u{2066}spoof\u{2069}",
+            "https://example.com/\u{200B}hidden",
+            "https://example.com/\u{FEFF}bom",
+            "https://example.com/\u{0085}nel",
+            "https://example.com/\u{061C}alm",
+            "https://example\u{FF0F}evil.com",
+            "https://example\u{202E}.com",
+            // Authority/IPv6/port edge cases
+            "https://a@b@example.com/",
+            "https://[:::::]/",
+            "https://[1.2.3.4]/",
+            "https://example.com:0080/",
         ] {
             assert!(validate_http_url(bad).is_err(), "should reject {bad:?}");
             let msg = FleetMessage::Command {

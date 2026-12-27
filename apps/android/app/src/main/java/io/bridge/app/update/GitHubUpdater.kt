@@ -51,6 +51,7 @@ object GitHubUpdater {
     )
     private const val MAX_REDIRECTS = 8
     private const val MAX_MANIFEST_BYTES = 1024 * 1024
+    private const val MAX_ASSET_BYTES = 512L * 1024L * 1024L
     private const val PROGRESS_INTERVAL_MS = 200L
     private val SEMVER_REGEX = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$""")
     private val SHA256_REGEX = Regex("""^[0-9a-f]{64}$""")
@@ -126,15 +127,27 @@ object GitHubUpdater {
 
     fun isSafeAssetName(name: String): Boolean =
         name.isNotBlank() &&
+            name != "." &&
+            name != ".." &&
             !name.contains('/') &&
             !name.contains('\\') &&
             !name.contains("..") &&
-            !name.contains('\u0000')
+            !name.contains('\u0000') &&
+            name.none { it.isISOControl() }
 
     fun isAllowedDownloadUrl(rawUrl: String): Boolean {
         val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
+        if (uri.userInfo != null) return false
         val host = uri.host?.lowercase() ?: return false
-        return uri.scheme?.lowercase() == "https" && ALLOWED_HOSTS.contains(host)
+        if (uri.scheme?.lowercase() != "https" || !ALLOWED_HOSTS.contains(host)) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        // Guard against Java URI vs URL parser differentials (e.g. backslash/userinfo tricks).
+        val parsedUrl = runCatching { URL(rawUrl) }.getOrNull() ?: return false
+        if (parsedUrl.protocol.lowercase() != "https") return false
+        if (parsedUrl.userInfo != null) return false
+        if (parsedUrl.host.lowercase() != host) return false
+        if (parsedUrl.port != -1 && parsedUrl.port != 443) return false
+        return true
     }
 
     internal fun parseContentRange(header: String?): ContentRangeInfo? {
@@ -230,10 +243,32 @@ object GitHubUpdater {
         return Result.success(Unit)
     }
 
+    fun verifyArchivePackageAndSigningCerts(
+        installedPackageName: String,
+        archivePackageName: String?,
+        installedCertDigests: Set<String>,
+        downloadedCertDigests: Set<String>,
+    ): Result<Unit> {
+        if (archivePackageName.isNullOrBlank() || archivePackageName != installedPackageName) {
+            return Result.failure(
+                SecurityException(
+                    "APK package name mismatch: expected $installedPackageName, got ${archivePackageName ?: "<unknown>"}",
+                ),
+            )
+        }
+        return verifyApkSigningCertificatesMatch(installedCertDigests, downloadedCertDigests)
+    }
+
     fun verifyApkSigningCertificates(context: Context, apkFile: File): Result<Unit> {
         val installed = extractInstalledSigningCertDigests(context)
-        val archive = extractArchiveSigningCertDigests(context, apkFile)
-        return verifyApkSigningCertificatesMatch(installed, archive)
+        val archiveInfo = extractArchivePackageInfo(context, apkFile)
+        val archive = signingCertDigests(rawSigningCertificates(archiveInfo))
+        return verifyArchivePackageAndSigningCerts(
+            installedPackageName = context.packageName,
+            archivePackageName = archiveInfo?.packageName,
+            installedCertDigests = installed,
+            downloadedCertDigests = archive,
+        )
     }
 
     fun canInstallPackages(context: Context): Boolean =
@@ -354,12 +389,23 @@ object GitHubUpdater {
                 if (manifestConn.responseCode !in 200..299) {
                     throw IllegalStateException("Manifest returned HTTP ${manifestConn.responseCode}")
                 }
+                if (manifestConn.contentLengthLong > MAX_MANIFEST_BYTES.toLong()) {
+                    throw IllegalStateException("Update manifest is too large")
+                }
                 manifestConn.inputStream.use { input ->
-                    val bytes = input.readBytes()
-                    if (bytes.size > MAX_MANIFEST_BYTES) {
-                        throw IllegalStateException("Update manifest is too large")
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_MANIFEST_BYTES) {
+                            throw IllegalStateException("Update manifest is too large")
+                        }
+                        out.write(buf, 0, n)
                     }
-                    String(bytes, Charsets.UTF_8)
+                    String(out.toByteArray(), Charsets.UTF_8)
                 }
             } finally {
                 manifestConn.disconnect()
@@ -386,11 +432,15 @@ object GitHubUpdater {
             val expectedSha = normalizeSha256(asset.sha256)
                 ?: throw IllegalStateException("Invalid SHA-256 checksum for ${asset.name}")
 
-            val versionDir = File(cacheRoot, manifest.version).apply { mkdirs() }
+            val safeVersion = manifest.version.trim().removePrefix("v")
+            if (!isSafeAssetName(safeVersion)) {
+                throw SecurityException("Unsafe version string in release manifest")
+            }
+            val versionDir = File(cacheRoot, safeVersion).apply { mkdirs() }
             val finalFile = File(versionDir, asset.name)
             if (finalFile.isFile && runCatching { fileSha256Hex(finalFile) }.getOrNull() == expectedSha) {
                 val ready = UiUpdateStatus.Ready(
-                    version = manifest.version,
+                    version = safeVersion,
                     apkPath = finalFile.absolutePath,
                     sha256 = expectedSha,
                     notes = manifest.notes,
@@ -401,7 +451,7 @@ object GitHubUpdater {
 
             val partFile = File(versionDir, "${asset.name}.part")
             downloadWithResume(
-                version = manifest.version,
+                version = safeVersion,
                 asset = asset,
                 expectedSha = expectedSha,
                 partFile = partFile,
@@ -411,7 +461,7 @@ object GitHubUpdater {
             )
 
             val ready = UiUpdateStatus.Ready(
-                version = manifest.version,
+                version = safeVersion,
                 apkPath = finalFile.absolutePath,
                 sha256 = expectedSha,
                 notes = manifest.notes,
@@ -477,7 +527,10 @@ object GitHubUpdater {
                 when {
                     code == HttpURLConnection.HTTP_PARTIAL && attemptRangeStart != null -> {
                         val cr = parseContentRange(dlConn.getHeaderField("Content-Range"))
-                        if (cr == null || cr.start != attemptRangeStart) {
+                        val totalMismatch = cr != null &&
+                            cr.total != null &&
+                            (cr.end >= cr.total || (asset.size != null && cr.total != asset.size))
+                        if (cr == null || cr.start != attemptRangeStart || totalMismatch) {
                             // Server returned unexpected Content-Range; restart cleanly from 0.
                             partFile.delete()
                             attemptRangeStart = null
@@ -510,6 +563,11 @@ object GitHubUpdater {
                     ),
                 )
 
+                if (asset.size != null && asset.size > MAX_ASSET_BYTES) {
+                    throw SecurityException("APK asset size exceeds safety limit")
+                }
+                val maxAllowedBytes = asset.size?.coerceAtMost(MAX_ASSET_BYTES) ?: MAX_ASSET_BYTES
+
                 var lastEmit = System.currentTimeMillis()
                 dlConn.inputStream.use { input ->
                     FileOutputStream(partFile, appendMode).use { output ->
@@ -517,8 +575,12 @@ object GitHubUpdater {
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
-                            output.write(buf, 0, n)
                             downloaded += n
+                            if (downloaded > maxAllowedBytes) {
+                                partFile.delete()
+                                throw SecurityException("Downloaded APK exceeded expected size limit")
+                            }
+                            output.write(buf, 0, n)
                             val now = System.currentTimeMillis()
                             if (now - lastEmit >= PROGRESS_INTERVAL_MS) {
                                 lastEmit = now
@@ -589,9 +651,9 @@ object GitHubUpdater {
         return signingCertDigests(rawSigningCertificates(info))
     }
 
-    private fun extractArchiveSigningCertDigests(context: Context, apkFile: File): Set<String> {
+    private fun extractArchivePackageInfo(context: Context, apkFile: File): PackageInfo? {
         val pm = context.packageManager
-        val info = runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getPackageArchiveInfo(
                     apkFile.absolutePath,
@@ -605,7 +667,6 @@ object GitHubUpdater {
                 pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
             }
         }.getOrNull()
-        return signingCertDigests(rawSigningCertificates(info))
     }
 
     private fun rawSigningCertificates(info: PackageInfo?): List<ByteArray> {

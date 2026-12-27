@@ -64,6 +64,8 @@ pub const TRIAL_DURATION_DAYS: u64 = 14;
 pub const SECS_PER_DAY: u64 = 86_400;
 /// Duration of the first-launch Pro trial in seconds.
 pub const TRIAL_DURATION_SECS: u64 = TRIAL_DURATION_DAYS * SECS_PER_DAY;
+/// Maximum tolerated backward wall-clock skew before clock rollback protection triggers (24 h).
+pub const CLOCK_ROLLBACK_TOLERANCE_SECS: u64 = SECS_PER_DAY;
 
 /// Errors returned while validating, verifying, or signing a Bridge license key.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -88,6 +90,8 @@ pub enum LicenseError {
     InvalidField(&'static str),
     #[error("license expired at unix timestamp {expired_at}")]
     Expired { expired_at: u64 },
+    #[error("system clock appears rolled back before license issue time ({issued_at})")]
+    ClockRollback { issued_at: u64 },
     #[error("invalid Ed25519 signing key: {0}")]
     InvalidSigningKey(String),
 }
@@ -207,9 +211,14 @@ impl LicensePayload {
         Ok(())
     }
 
-    /// Returns `true` when this license has an expiration timestamp that has been reached.
+    /// Returns `true` when this license has an expiration timestamp that has been reached,
+    /// or when an expiring license is evaluated with the system clock rolled back more than
+    /// [`CLOCK_ROLLBACK_TOLERANCE_SECS`] before `issued_at`.
     pub fn is_expired(&self, now_unix: u64) -> bool {
-        self.expires_at.is_some_and(|exp| now_unix >= exp)
+        self.expires_at.is_some_and(|exp| {
+            now_unix >= exp
+                || now_unix.saturating_add(CLOCK_ROLLBACK_TOLERANCE_SECS) < self.issued_at
+        })
     }
 }
 
@@ -397,10 +406,15 @@ pub fn verify_with_public_key(
     now_unix: u64,
 ) -> Result<LicensePayload, LicenseError> {
     let payload = verify_signature_with_public_key(token, public_key)?;
-    if let Some(exp) = payload.expires_at
-        && now_unix >= exp
-    {
-        return Err(LicenseError::Expired { expired_at: exp });
+    if let Some(exp) = payload.expires_at {
+        if now_unix >= exp {
+            return Err(LicenseError::Expired { expired_at: exp });
+        }
+        if now_unix.saturating_add(CLOCK_ROLLBACK_TOLERANCE_SECS) < payload.issued_at {
+            return Err(LicenseError::ClockRollback {
+                issued_at: payload.issued_at,
+            });
+        }
     }
     Ok(payload)
 }
@@ -411,6 +425,13 @@ pub fn verify_signature_with_public_key(
     token: &str,
     public_key: &[u8; ED25519_PUBKEY_LEN],
 ) -> Result<LicensePayload, LicenseError> {
+    // Reject arbitrarily large inputs (including whitespace-padded bombs) before scanning or decoding.
+    if token.len() > MAX_TOKEN_LEN + 64 {
+        return Err(LicenseError::TokenTooLong {
+            len: token.len(),
+            max: MAX_TOKEN_LEN,
+        });
+    }
     let trimmed = token.trim();
     if trimmed.is_empty() {
         return Err(LicenseError::EmptyToken);
@@ -495,6 +516,15 @@ pub fn evaluate_state_with_public_key(
         return match payload.plan {
             LicensePlan::Pro => LicenseState::Pro(payload),
             LicensePlan::Team => LicenseState::Team(payload),
+        };
+    }
+
+    // Reject uninitialized trial_started_at == 0 or tampered/rolled-back clocks far before trial start.
+    if trial_started_at == 0
+        || now_unix.saturating_add(CLOCK_ROLLBACK_TOLERANCE_SECS) < trial_started_at
+    {
+        return LicenseState::Free {
+            expired_license: None,
         };
     }
 
@@ -827,5 +857,89 @@ mod tests {
         assert_eq!(verified.issued_at, 1_760_000_000);
         assert_eq!(verified.expires_at, Some(1_791_536_000));
         assert_eq!(verified.max_devices, 0);
+    }
+
+    #[test]
+    fn clock_rollback_overflow_and_oversized_token_hardening() {
+        let (pkcs8, pubkey) = test_keypair();
+        let now = 1_760_000_000u64;
+
+        // 1. Oversized raw token (and whitespace-padded bomb) rejected before base64 decoding.
+        let huge = format!("{}BRIDGE-PRO-a.b", " ".repeat(MAX_TOKEN_LEN + 100));
+        assert!(matches!(
+            verify_with_public_key(&huge, &pubkey, now),
+            Err(LicenseError::TokenTooLong { .. })
+        ));
+        let long_body = format!(
+            "BRIDGE-PRO-{}.{}",
+            "A".repeat(MAX_TOKEN_LEN),
+            "B".repeat(86)
+        );
+        assert!(matches!(
+            verify_with_public_key(&long_body, &pubkey, now),
+            Err(LicenseError::TokenTooLong { .. })
+        ));
+
+        // 2. Tampered future trial_started_at (u64::MAX) or severe clock rollback -> Free (not infinite trial).
+        assert_eq!(
+            evaluate_state_with_public_key(u64::MAX, None, &pubkey, now).tier(),
+            LicenseTier::Free
+        );
+        assert_eq!(
+            evaluate_state_with_public_key(
+                now + CLOCK_ROLLBACK_TOLERANCE_SECS + 1,
+                None,
+                &pubkey,
+                now
+            )
+            .tier(),
+            LicenseTier::Free
+        );
+        assert_eq!(
+            evaluate_state_with_public_key(0, None, &pubkey, 0).tier(),
+            LicenseTier::Free
+        );
+        // Modest NTP backward skew (< 24h) preserves active trial without false lockout.
+        let mild_skew = evaluate_state_with_public_key(now + 300, None, &pubkey, now);
+        assert_eq!(mild_skew.tier(), LicenseTier::Trial);
+        assert_eq!(mild_skew.trial_days_left(), 14);
+
+        // 3. Expiring license with clock rolled back far before issued_at is rejected/downgraded.
+        let exp_payload = LicensePayload {
+            v: SCHEMA_VERSION,
+            plan: LicensePlan::Pro,
+            holder: "Rollback Tester".into(),
+            license_id: "lic_rollback_01".into(),
+            issued_at: now,
+            expires_at: Some(now + 30 * SECS_PER_DAY),
+            max_devices: 0,
+        };
+        let exp_token = sign_payload_pkcs8(&exp_payload, &pkcs8).unwrap();
+        assert_eq!(
+            verify_with_public_key(&exp_token, &pubkey, now - CLOCK_ROLLBACK_TOLERANCE_SECS - 1),
+            Err(LicenseError::ClockRollback { issued_at: now })
+        );
+        let rolled_back_state = evaluate_state_with_public_key(
+            now,
+            Some(&exp_token),
+            &pubkey,
+            now - CLOCK_ROLLBACK_TOLERANCE_SECS - 10,
+        );
+        assert_eq!(rolled_back_state.tier(), LicenseTier::Free);
+        assert!(rolled_back_state.expired_license());
+
+        // 4. u64::MAX expires_at handles boundary without overflow.
+        let max_exp = LicensePayload {
+            expires_at: Some(u64::MAX),
+            ..exp_payload
+        };
+        let max_token = sign_payload_pkcs8(&max_exp, &pkcs8).unwrap();
+        assert!(verify_with_public_key(&max_token, &pubkey, now).is_ok());
+        assert_eq!(
+            verify_with_public_key(&max_token, &pubkey, u64::MAX),
+            Err(LicenseError::Expired {
+                expired_at: u64::MAX
+            })
+        );
     }
 }

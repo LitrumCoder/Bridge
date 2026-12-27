@@ -65,14 +65,14 @@ export function validatePayload(payload: LicensePayload): void {
   if (payload.holder.trim().length === 0 || holderBytes.byteLength > MAX_HOLDER_LEN) {
     throw new Error("holder must be non-empty and at most 200 UTF-8 bytes");
   }
-  if (/[\u0000-\u001f\u007f]/.test(payload.holder)) {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(payload.holder)) {
     throw new Error("holder must not contain control characters");
   }
   const idBytes = utf8Encode(payload.license_id);
   if (payload.license_id.trim().length === 0 || idBytes.byteLength > MAX_LICENSE_ID_LEN) {
     throw new Error("license_id must be non-empty and at most 100 UTF-8 bytes");
   }
-  if (/[\u0000-\u001f\u007f]/.test(payload.license_id)) {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(payload.license_id)) {
     throw new Error("license_id must not contain control characters");
   }
   if (!Number.isSafeInteger(payload.issued_at) || payload.issued_at < 0) {
@@ -83,8 +83,12 @@ export function validatePayload(payload: LicensePayload): void {
       throw new Error("expires_at must be an integer >= issued_at");
     }
   }
-  if (!Number.isSafeInteger(payload.max_devices) || payload.max_devices < 0) {
-    throw new Error("max_devices must be a non-negative integer");
+  if (
+    !Number.isSafeInteger(payload.max_devices) ||
+    payload.max_devices < 0 ||
+    payload.max_devices > 0xffff_ffff
+  ) {
+    throw new Error("max_devices must be a u32 integer");
   }
   if (payload.plan === "pro" && payload.max_devices !== 0 && payload.max_devices < 3) {
     throw new Error("pro max_devices must be 0 (unlimited) or >= 3");
@@ -222,6 +226,9 @@ export async function verifyLicense(
   publicKey: CryptoKey,
   nowUnix?: number,
 ): Promise<LicensePayload> {
+  if (token.length > MAX_TOKEN_LEN + 64) {
+    throw new Error("license key exceeds maximum length");
+  }
   const trimmed = token.trim();
   if (trimmed.length === 0) {
     throw new Error("license key is empty");

@@ -8,10 +8,21 @@
 //! - Routes outgoing commands by `(PeerId, req_id)` to async callers via [`ControlHandle`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Hard upper bound on concurrent OS command-execution threads to prevent thread-spawn DoS.
+pub const MAX_INFLIGHT_COMMANDS: usize = 8;
+
+struct InflightGuard(Arc<AtomicUsize>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 use bridge_core::{
     Feature, FeatureCx, FeatureError, FeatureInfo, LocalPost, Micros, PeerDownReason, PeerId,
@@ -166,6 +177,7 @@ pub struct ControlFeature {
     last_telemetry: Option<DeviceTelemetry>,
     last_broadcast: Option<Micros>,
     pending: HashMap<(PeerId, u64), oneshot::Sender<ControlResult>>,
+    inflight_commands: Arc<AtomicUsize>,
     listener: Option<ControlListener>,
 }
 
@@ -200,6 +212,7 @@ impl ControlFeature {
             last_telemetry: None,
             last_broadcast: None,
             pending: HashMap::new(),
+            inflight_commands: Arc::new(AtomicUsize::new(0)),
             listener: None,
         };
         (feature, handle)
@@ -355,6 +368,36 @@ impl ControlFeature {
         req_id: u64,
         command: ControlCommand,
     ) {
+        let mut acquired = false;
+        let mut cur = self.inflight_commands.load(Ordering::Acquire);
+        while cur < MAX_INFLIGHT_COMMANDS {
+            match self.inflight_commands.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    acquired = true;
+                    break;
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+        if !acquired {
+            Self::send(
+                cx,
+                peer,
+                ControlResult {
+                    req_id,
+                    ok: false,
+                    message: BoundedString::truncating("too many concurrent control commands"),
+                }
+                .into(),
+            );
+            return;
+        }
+        let guard = InflightGuard(self.inflight_commands.clone());
         let controller = self.controller.clone();
         let post = self.post.clone();
         let collector = self.collector.clone();
@@ -365,6 +408,7 @@ impl ControlFeature {
         let spawned = std::thread::Builder::new()
             .name("bridge-control-exec".into())
             .spawn(move || {
+                let _guard = guard;
                 let outcome = execute_command(controller.as_ref(), &command);
                 let result = match outcome {
                     Ok(msg) => ControlResult {
@@ -848,5 +892,162 @@ mod tests {
                 .unwrap_or_else(|p| p.into_inner())
                 .contains(&ControlEvent::Pinged { peer: a.id })
         );
+    }
+
+    #[tokio::test]
+    async fn open_url_blocks_shell_bidi_and_dangerous_schemes() {
+        let mut a = make_rig(5, "A");
+        let mut b = make_rig(6, "B");
+        connect(
+            &mut a,
+            &mut b,
+            vec![PermissionId::CONTROL],
+            vec![PermissionId::CONTROL],
+        );
+        for bad in [
+            "data:text/html,<script>alert(1)</script>",
+            "cmd:/c calc.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "--flag=evil",
+            "https://example.com/$(id)",
+            "https://example.com/a;rm",
+            "https://example.com/\u{202E}exe.pdf",
+            "https://example.com/\r\nInjected",
+        ] {
+            assert!(
+                a.handle
+                    .send_command(
+                        b.id,
+                        ControlCommand::OpenUrl(BoundedString::truncating(bad))
+                    )
+                    .await
+                    .is_err(),
+                "must reject {bad:?}"
+            );
+        }
+        assert!(b.mock.actions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_control_commands_are_capped_to_prevent_thread_dos() {
+        use std::sync::Barrier;
+
+        struct BlockingController {
+            gate: Arc<Barrier>,
+        }
+        impl DeviceController for BlockingController {
+            fn capabilities(&self) -> bridge_protocol::fleet::ControlCapabilities {
+                bridge_protocol::fleet::ControlCapabilities::all()
+            }
+            fn collect_telemetry(&self) -> LocalTelemetry {
+                LocalTelemetry::default()
+            }
+            fn set_volume(&self, _: u8) -> Result<(), ControlError> {
+                self.gate.wait();
+                Ok(())
+            }
+            fn set_mute(&self, _: bool) -> Result<(), ControlError> {
+                Ok(())
+            }
+            fn media_action(&self, _: MediaAction) -> Result<(), ControlError> {
+                Ok(())
+            }
+            fn lock_screen(&self) -> Result<(), ControlError> {
+                Ok(())
+            }
+            fn sleep(&self) -> Result<(), ControlError> {
+                Ok(())
+            }
+            fn display_off(&self) -> Result<(), ControlError> {
+                Ok(())
+            }
+            fn open_url(&self, url: &str) -> Result<(), ControlError> {
+                bridge_platform::validate_open_url(url)
+            }
+        }
+
+        let mut a = make_rig(7, "A");
+        // Build rig B with a blocking controller that holds MAX_INFLIGHT_COMMANDS threads open.
+        let gate = Arc::new(Barrier::new(MAX_INFLIGHT_COMMANDS + 1));
+        let bid = DeviceId([8; 32]);
+        let (local_tx, local_rx) = tokio_mpsc::unbounded_channel();
+        let post: LocalPost = Arc::new(move |ev| {
+            let _ = local_tx.send(ev);
+        });
+        let (feat, handle) = ControlFeature::new(
+            Arc::new(BlockingController { gate: gate.clone() }),
+            ControlConfig {
+                app_version: "0.2.0-test".into(),
+                poll_interval: Duration::from_secs(60),
+                broadcast_interval: Duration::from_secs(8),
+                command_timeout: Duration::from_secs(5),
+            },
+            post,
+        );
+        let mut reg = FeatureRegistry::new();
+        reg.register(Box::new(feat)).expect("register");
+        let core = Core::new(
+            CoreConfig {
+                device_id: bid,
+                name: "B".into(),
+                platform: Platform::WINDOWS,
+                app_version: "0.2.0".into(),
+                protocol: PROTOCOL_VERSION,
+                default_grants: vec![PermissionId::CONTROL],
+            },
+            reg,
+            Box::new(FixedEntropy(8)),
+        );
+        let mut b = Rig {
+            core,
+            id: bid,
+            mock: Arc::new(MockDeviceController::new()),
+            handle,
+            events: Arc::new(Mutex::new(Vec::new())),
+            local_rx,
+        };
+        connect(
+            &mut a,
+            &mut b,
+            vec![PermissionId::CONTROL],
+            vec![PermissionId::CONTROL],
+        );
+
+        let mut blocked = Vec::new();
+        for _ in 0..MAX_INFLIGHT_COMMANDS {
+            let h = a.handle.clone();
+            blocked.push(tokio::spawn(async move {
+                h.send_command(bid, ControlCommand::SetVolume(50)).await
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        pump(&mut a, &mut b, Micros(2_000));
+
+        // The (MAX_INFLIGHT_COMMANDS + 1)th command must be rejected immediately without spawning.
+        let h_extra = a.handle.clone();
+        let extra = tokio::spawn(async move {
+            h_extra
+                .send_command(bid, ControlCommand::SetVolume(50))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        pump(&mut a, &mut b, Micros(3_000));
+        let extra_res = extra.await.expect("join extra").expect("result extra");
+        assert!(!extra_res.ok);
+        assert!(extra_res.message.as_str().contains("too many concurrent"));
+
+        // Release blocked workers so test cleans up cleanly.
+        gate.wait();
+        for step in 0..20 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            pump(&mut a, &mut b, Micros(4_000 + step * 100));
+            if blocked.iter().all(|f| f.is_finished()) {
+                break;
+            }
+        }
+        for f in blocked {
+            let r = f.await.expect("join").expect("res");
+            assert!(r.ok);
+        }
     }
 }

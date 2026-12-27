@@ -1,17 +1,22 @@
 //! Persistent offline license and 14-day Pro trial store (`data_dir/license.toml`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bridge_ipc::LicenseStatusDto;
 use bridge_license::{
-    ED25519_PUBKEY_LEN, LicenseError, LicenseState, evaluate_state_with_public_key, pubkey,
-    verify_with_public_key,
+    CLOCK_ROLLBACK_TOLERANCE_SECS, ED25519_PUBKEY_LEN, LicenseError, LicenseState,
+    evaluate_state_with_public_key, pubkey, verify_with_public_key,
 };
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::trust::unix_now;
+
+const MAX_LICENSE_FILE_BYTES: u64 = 64 * 1024;
+const HIGH_WATER_PERSIST_INTERVAL_SECS: u64 = 3600;
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct LicenseFile {
@@ -19,6 +24,9 @@ struct LicenseFile {
     trial_started_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     license_key: Option<String>,
+    /// Monotonic high-water mark of observed wall-clock Unix seconds to resist clock rollback.
+    #[serde(default)]
+    last_seen_at: u64,
 }
 
 /// Thread-safe license and trial store backed atomically by `license.toml`.
@@ -44,6 +52,7 @@ impl LicenseStore {
             state: Mutex::new(LicenseFile {
                 trial_started_at,
                 license_key,
+                last_seen_at: 0,
             }),
             path: None,
             public_key,
@@ -60,31 +69,65 @@ impl LicenseStore {
         path: &Path,
         public_key: [u8; ED25519_PUBKEY_LEN],
     ) -> std::io::Result<Arc<Self>> {
+        let now = unix_now();
         let mut needs_save = false;
-        let mut file = match std::fs::read_to_string(path) {
-            Ok(text) => match toml::from_str::<LicenseFile>(&text) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    warn!(path = %path.display(), "corrupted license.toml ({e}); reinitializing trial");
-                    needs_save = true;
-                    LicenseFile {
-                        trial_started_at: unix_now(),
-                        license_key: None,
+        let mut file = match std::fs::metadata(path) {
+            Ok(meta) if meta.len() > MAX_LICENSE_FILE_BYTES => {
+                warn!(
+                    path = %path.display(),
+                    len = meta.len(),
+                    "oversized license.toml exceeds 64 KiB cap; reinitializing trial"
+                );
+                needs_save = true;
+                LicenseFile {
+                    trial_started_at: now,
+                    license_key: None,
+                    last_seen_at: now,
+                }
+            }
+            Ok(_) => {
+                let text = std::fs::read_to_string(path)?;
+                match toml::from_str::<LicenseFile>(&text) {
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        warn!(path = %path.display(), "corrupted license.toml ({e}); reinitializing trial");
+                        needs_save = true;
+                        LicenseFile {
+                            trial_started_at: now,
+                            license_key: None,
+                            last_seen_at: now,
+                        }
                     }
                 }
-            },
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 needs_save = true;
                 LicenseFile {
-                    trial_started_at: unix_now(),
+                    trial_started_at: now,
                     license_key: None,
+                    last_seen_at: now,
                 }
             }
             Err(e) => return Err(e),
         };
 
         if file.trial_started_at == 0 {
-            file.trial_started_at = unix_now();
+            file.trial_started_at = now;
+            needs_save = true;
+        }
+        if now > file.last_seen_at {
+            if now.saturating_sub(file.last_seen_at) >= HIGH_WATER_PERSIST_INTERVAL_SECS
+                || file.last_seen_at == 0
+            {
+                needs_save = true;
+            }
+            file.last_seen_at = now;
+        }
+        // Defensively clamp tampered future `last_seen_at` if it was edited beyond u64::MAX/2.
+        if file.last_seen_at > now.saturating_add(CLOCK_ROLLBACK_TOLERANCE_SECS)
+            && file.trial_started_at <= now
+        {
+            file.last_seen_at = now;
             needs_save = true;
         }
 
@@ -103,9 +146,37 @@ impl LicenseStore {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Evaluates the current offline license state at wall-clock time `now`.
+    /// Evaluates the current offline license state at wall-clock time `now`, clamped
+    /// against the persisted monotonic high-water mark `last_seen_at`.
     pub fn state(&self) -> LicenseState {
-        self.state_at(unix_now())
+        let now = unix_now();
+        let (trial_started_at, license_key, effective_now, snapshot_to_save) = {
+            let mut guard = self.lock();
+            let mut snapshot = None;
+            if now > guard.last_seen_at {
+                let prev = guard.last_seen_at;
+                guard.last_seen_at = now;
+                if prev == 0 || now.saturating_sub(prev) >= HIGH_WATER_PERSIST_INTERVAL_SECS {
+                    snapshot = Some(guard.clone());
+                }
+            }
+            let eff = now.max(guard.last_seen_at);
+            (
+                guard.trial_started_at,
+                guard.license_key.clone(),
+                eff,
+                snapshot,
+            )
+        };
+        if let Some(snap) = snapshot_to_save {
+            self.save_snapshot(&snap);
+        }
+        evaluate_state_with_public_key(
+            trial_started_at,
+            license_key.as_deref(),
+            &self.public_key,
+            effective_now,
+        )
     }
 
     /// Evaluates the offline license state at an explicit Unix timestamp.
@@ -121,7 +192,7 @@ impl LicenseStore {
 
     /// Returns the IPC/FFI-friendly status snapshot at wall-clock time `now`.
     pub fn status(&self) -> LicenseStatusDto {
-        self.status_at(unix_now())
+        status_dto(&self.state())
     }
 
     /// Returns the IPC/FFI-friendly status snapshot at an explicit Unix timestamp.
@@ -219,8 +290,23 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("license.toml");
-    let tmp = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, data)?;
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(data)?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, data)?;
+    }
     std::fs::rename(&tmp, path)
 }
 
@@ -302,6 +388,38 @@ mod tests {
         assert!(!after_trial.active);
         assert_eq!(after_trial.max_devices, 2);
         assert!(!after_trial.fleet_control_enabled);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_or_future_tampered_license_file_is_safely_handled() {
+        let dir =
+            std::env::temp_dir().join(format!("bridge-license-store-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_, pubkey) = test_keypair();
+
+        // 1. Oversized license.toml (> 64 KiB) is safely reinitialized without OOM.
+        let huge_path = dir.join("huge.toml");
+        std::fs::write(
+            &huge_path,
+            vec![b'a'; (MAX_LICENSE_FILE_BYTES as usize) + 128],
+        )
+        .unwrap();
+        let store = LicenseStore::open_with_public_key(&huge_path, pubkey).unwrap();
+        assert_eq!(store.status().tier, "trial");
+
+        // 2. Tampered future trial_started_at cannot extend trial indefinitely.
+        let future_path = dir.join("future.toml");
+        std::fs::write(
+            &future_path,
+            format!("trial_started_at = {}\n", unix_now() + 365 * 86_400),
+        )
+        .unwrap();
+        let future_store = LicenseStore::open_with_public_key(&future_path, pubkey).unwrap();
+        assert_eq!(future_store.status().tier, "free");
+        assert!(!future_store.allows_fleet_control());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

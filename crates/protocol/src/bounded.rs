@@ -78,7 +78,10 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for BoundedVec<T
                 if hint > N {
                     return Err(de::Error::invalid_length(hint, &self));
                 }
-                let mut out = Vec::with_capacity(hint);
+                // Cap upfront capacity so a forged length prefix in a tiny buffer cannot
+                // pre-allocate `N * size_of::<T>()` before elements are decoded.
+                const MAX_PREALLOC: usize = 64;
+                let mut out = Vec::with_capacity(hint.min(MAX_PREALLOC));
                 while let Some(item) = seq.next_element()? {
                     if out.len() == N {
                         return Err(de::Error::invalid_length(N + 1, &self));
@@ -253,6 +256,13 @@ mod tests {
         // varint u32::MAX followed by nothing
         let bytes = [0xff, 0xff, 0xff, 0xff, 0x0f];
         assert!(postcard::from_bytes::<BoundedVec<u64, 16>>(&bytes).is_err());
+        // Declared length within large N (1_000_000) but truncated payload must fail cleanly
+        // without pre-allocating megabytes.
+        let truncated_within_limit = [0x80, 0x84, 0x3d]; // varint 1_000_000
+        assert!(
+            postcard::from_bytes::<BoundedVec<[u8; 32], 1_000_000>>(&truncated_within_limit)
+                .is_err()
+        );
     }
 
     #[test]

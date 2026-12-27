@@ -425,3 +425,268 @@ test("enforces 64 KiB body cap, strict JSON validation, health check, KV store, 
     );
   }
 });
+
+test("security regression: chunked >64 KiB body, concurrent replay, UTF-8 holder/bounds, Host header, and error redaction", async () => {
+  const { kp, secrets } = await setupFixture();
+
+  // 1. Streaming body without Content-Length exceeding 64 KiB -> 413
+  const email = new ConsoleEmailAdapter(true);
+  const store = new MemoryOrderStore();
+  let seq = 0;
+  const handler = createWebhookHandler({
+    signingKey: kp.privateKey,
+    store,
+    email,
+    secrets,
+    nowUnix: () => FIXED_NOW,
+    generateLicenseId: () => `lic_sec_${++seq}`,
+  });
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const chunk = new Uint8Array(16 * 1024).fill(0x61);
+      for (let i = 0; i < 5; i++) {
+        controller.enqueue(chunk);
+      }
+      controller.close();
+    },
+  });
+  const streamedReq = new Request("https://licenses.bridge.app/webhooks/lemon-squeezy", {
+    method: "POST",
+    headers: { "x-signature": "00".repeat(32) },
+    body: stream,
+    // @ts-expect-error Node fetch requires duplex for streaming Request bodies
+    duplex: "half",
+  });
+  assert.equal(streamedReq.headers.get("content-length"), null);
+  const streamedRes = await handler(streamedReq);
+  assert.equal(streamedRes.status, 413);
+
+  // 2. Concurrent identical webhook deliveries must coalesce (1 license, 1 email)
+  const delayedMap = new Map<string, string>();
+  const slowStore = {
+    async get(k: string) {
+      await new Promise((r) => setTimeout(r, 25));
+      const v = delayedMap.get(k);
+      return v ? JSON.parse(v) : null;
+    },
+    async put(k: string, rec: unknown) {
+      await new Promise((r) => setTimeout(r, 25));
+      delayedMap.set(k, JSON.stringify(rec));
+    },
+  };
+  const raceEmail = new ConsoleEmailAdapter(true);
+  const raceHandler = createWebhookHandler({
+    signingKey: kp.privateKey,
+    store: slowStore,
+    email: raceEmail,
+    secrets,
+    nowUnix: () => FIXED_NOW,
+    generateLicenseId: () => `lic_race_${++seq}`,
+  });
+  const raceBody = JSON.stringify({
+    meta: { event_name: "order_created" },
+    data: {
+      id: "ord_race_1",
+      attributes: { status: "paid", user_name: "Race Buyer", user_email: "race@example.com" },
+    },
+  });
+  const raceSig = await hmacSha256Hex(secrets.lemonSqueezySecret, raceBody);
+  const mkRaceReq = () =>
+    new Request("https://licenses.bridge.app/webhooks/lemon-squeezy", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-signature": raceSig },
+      body: raceBody,
+    });
+  const [r1, r2] = await Promise.all([raceHandler(mkRaceReq()), raceHandler(mkRaceReq())]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const j1 = (await r1.json()) as Record<string, unknown>;
+  const j2 = (await r2.json()) as Record<string, unknown>;
+  assert.equal(j1.license_key, j2.license_key);
+  assert.equal(j1.license_id, j2.license_id);
+  assert.notEqual(j1.duplicate, j2.duplicate);
+  assert.equal(raceEmail.sent.length, 1);
+
+  // 3. Multi-byte UTF-8 holder (>200 bytes), C1 control chars, and extreme days/max_devices bounds
+  const utf8Body = JSON.stringify({
+    meta: {
+      event_name: "order_created",
+      custom_data: { plan: "team", days: "1e100", max_devices: "9999999999999" },
+    },
+    data: {
+      id: "ord_utf8_1",
+      attributes: {
+        status: "paid",
+        user_name: `${"Я".repeat(120)}\u0085\u009f🎉`,
+        user_email: "utf8@example.com",
+      },
+    },
+  });
+  const utf8Sig = await hmacSha256Hex(secrets.lemonSqueezySecret, utf8Body);
+  const utf8Res = await handler(
+    new Request("https://licenses.bridge.app/webhooks/lemon-squeezy", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-signature": utf8Sig },
+      body: utf8Body,
+    }),
+  );
+  assert.equal(utf8Res.status, 200);
+  const utf8Json = (await utf8Res.json()) as Record<string, unknown>;
+  const utf8Payload = await verifyLicense(String(utf8Json.license_key), kp.publicKey, FIXED_NOW);
+  assert.ok(utf8Encode(utf8Payload.holder).byteLength <= 180);
+  assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(utf8Payload.holder));
+  assert.ok(utf8Payload.max_devices <= 1_000_000);
+  // Invalid scientific-notation days string must not create NaN or overflow expires_at
+  assert.ok(
+    utf8Payload.expires_at === undefined || Number.isSafeInteger(utf8Payload.expires_at),
+  );
+
+  // 4. Non-object JSON array with valid signature -> 400
+  const arrBody = "[]";
+  const arrSig = await hmacSha256Hex(secrets.lemonSqueezySecret, arrBody);
+  const arrRes = await handler(
+    new Request("https://licenses.bridge.app/webhooks/lemon-squeezy", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-signature": arrSig },
+      body: arrBody,
+    }),
+  );
+  assert.equal(arrRes.status, 400);
+
+  // 5. Paddle signature with trailing garbage on ts rejected -> 401
+  const pdlBody = JSON.stringify({
+    event_type: "transaction.completed",
+    data: { id: "txn_bad_ts", customer: { email: "a@b.c" } },
+  });
+  const pdlBadTs = `${FIXED_NOW}evil`;
+  const pdlBadH1 = await hmacSha256Hex(secrets.paddleSecret, `${pdlBadTs}:${pdlBody}`);
+  const pdlRes = await handler(
+    new Request("https://licenses.bridge.app/webhooks/paddle", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "paddle-signature": `ts=${pdlBadTs};h1=${pdlBadH1}`,
+      },
+      body: pdlBody,
+    }),
+  );
+  assert.equal(pdlRes.status, 401);
+
+  // 6. Upstream email failure must never leak secrets/bodies into webhook response
+  const leakyFetch = (async () =>
+    new Response("INTERNAL_API_SECRET=super_secret_token", { status: 500 })) as typeof fetch;
+  const leakyResend = new ResendEmailAdapter("re_live_secret", "Bridge <no-reply@bridge.app>", leakyFetch);
+  await assert.rejects(
+    () =>
+      leakyResend.sendLicenseEmail({
+        to: "a@b.c",
+        holder: "A",
+        plan: "pro",
+        licenseId: "lic_leak",
+        licenseKey: "BRIDGE-PRO-a.b",
+        expiresAt: null,
+        orderId: "ord_leak",
+        provider: "paddle",
+      }),
+    (err: Error) => !err.message.includes("super_secret_token"),
+  );
+  const leakHandler = createWebhookHandler({
+    signingKey: kp.privateKey,
+    store: new MemoryOrderStore(),
+    email: leakyResend,
+    secrets,
+    nowUnix: () => FIXED_NOW,
+  });
+  const leakRes = await leakHandler(
+    new Request("https://licenses.bridge.app/webhooks/lemon-squeezy", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-signature": raceSig },
+      body: raceBody,
+    }),
+  );
+  assert.equal(leakRes.status, 200);
+  const leakText = await leakRes.text();
+  assert.ok(!leakText.includes("super_secret_token"));
+  assert.ok(!leakText.includes("re_live_secret"));
+  assert.equal((JSON.parse(leakText) as Record<string, unknown>).email_error, "email delivery failed");
+
+  // 7. Invalid PEM in Cloudflare Worker entrypoint returns generic 500 without leaking PEM
+  const badWorkerRes = await handleWorkerFetch(
+    new Request("https://worker.example/health"),
+    { LICENSE_SIGNING_PRIVATE_KEY_PEM: "-----BEGIN PRIVATE KEY-----\nSECRET_GARBAGE_BYTES\n-----END PRIVATE KEY-----" },
+  );
+  assert.equal(badWorkerRes.status, 500);
+  const badWorkerText = await badWorkerRes.text();
+  assert.ok(!badWorkerText.includes("SECRET_GARBAGE_BYTES"));
+  assert.equal((JSON.parse(badWorkerText) as Record<string, unknown>).error, "internal server error");
+
+  // 8. Node server ignores crafted Host header and caps chunked >64 KiB body with 413
+  const nodeHttp = await import("node:http");
+  const server = createNodeServer({
+    signingKey: kp.privateKey,
+    store: new MemoryOrderStore(),
+    email: new ConsoleEmailAdapter(true),
+    secrets,
+    nowUnix: () => FIXED_NOW,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const addr = server.address() as AddressInfo;
+    // Crafted invalid Host header still routes cleanly to /health (no 500 or host injection)
+    const craftedStatus = await new Promise<number>((resolve, reject) => {
+      const req = nodeHttp.request(
+        {
+          host: "127.0.0.1",
+          port: addr.port,
+          path: "/health",
+          method: "GET",
+          headers: { Host: "evil.example:notaport" },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(craftedStatus, 200);
+
+    // Chunked transfer encoding >64 KiB without Content-Length -> 413
+    const chunkedStatus = await new Promise<number>((resolve, reject) => {
+      const req = nodeHttp.request(
+        {
+          host: "127.0.0.1",
+          port: addr.port,
+          path: "/webhooks/lemon-squeezy",
+          method: "POST",
+          headers: {
+            "Transfer-Encoding": "chunked",
+            "x-signature": "00".repeat(32),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", (err: NodeJS.ErrnoException) => {
+        if (err.code === "ECONNRESET" || err.code === "EPIPE") {
+          return;
+        }
+        reject(err);
+      });
+      const piece = Buffer.alloc(16 * 1024, 0x78);
+      for (let i = 0; i < 5; i++) {
+        req.write(piece);
+      }
+      req.end();
+    });
+    assert.equal(chunkedStatus, 413);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve())),
+    );
+  }
+});

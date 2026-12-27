@@ -17,6 +17,7 @@ import {
   parseStrictJson,
   resolveMaxDevices,
   sanitizeHolder,
+  sanitizeOrderId,
   type ProviderOutcome,
   type WebhookProviderSecrets,
 } from "./types.ts";
@@ -119,9 +120,9 @@ export async function verifyYooKassaWebhook(
     return { kind: "ignore", reason: `YooKassa payment not succeeded (status=${status ?? "unknown"})` };
   }
 
-  const orderId = asString(obj.id);
+  const orderId = sanitizeOrderId(asString(obj.id));
   if (!orderId) {
-    return { kind: "reject", status: 400, reason: "missing YooKassa payment id" };
+    return { kind: "reject", status: 400, reason: "missing or invalid YooKassa payment id" };
   }
 
   const metadata = asRecord(obj.metadata);
@@ -199,13 +200,14 @@ export async function verifyBoostyWebhook(
     };
   }
 
-  const orderId =
+  const orderId = sanitizeOrderId(
     asString(data.payment_id) ??
-    asString(data.order_id) ??
-    asString(data.id) ??
-    asString(payload.id);
+      asString(data.order_id) ??
+      asString(data.id) ??
+      asString(payload.id),
+  );
   if (!orderId) {
-    return { kind: "reject", status: 400, reason: "missing Boosty payment/order id" };
+    return { kind: "reject", status: 400, reason: "missing or invalid Boosty payment/order id" };
   }
 
   const user = asRecord(data.user) ?? asRecord(data.subscriber);

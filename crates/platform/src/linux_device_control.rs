@@ -223,8 +223,15 @@ impl DeviceController for LinuxDeviceController {
 
     fn open_url(&self, url: &str) -> Result<(), ControlError> {
         validate_open_url(url)?;
+        // Defense in depth: freedesktop `xdg-open` rejects `--` ("unexpected option '--'"),
+        // so argument injection is prevented by enforcing `http://`/`https://` and non-dash prefix.
+        if url.starts_with('-') {
+            return Err(ControlError::InvalidArgument(
+                "url must not start with '-'".into(),
+            ));
+        }
         // `xdg-open` may stay attached to a launched browser on some desktops; spawn
-        // directly without waiting forever while still verifying spawn succeeded.
+        // directly and reap the child in a background thread to avoid zombie processes.
         let spawn = Command::new("xdg-open")
             .args([url])
             .stdin(Stdio::null())
@@ -232,7 +239,14 @@ impl DeviceController for LinuxDeviceController {
             .stderr(Stdio::null())
             .spawn();
         match spawn {
-            Ok(_child) => Ok(()),
+            Ok(mut child) => {
+                let _ = std::thread::Builder::new()
+                    .name("bridge-xdg-open-reap".into())
+                    .spawn(move || {
+                        let _ = child.wait();
+                    });
+                Ok(())
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ControlError::Unsupported(
                 "xdg-open is not installed".into(),
             )),

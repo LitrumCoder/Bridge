@@ -147,6 +147,17 @@ class GitHubUpdaterTest {
         assertFalse(
             GitHubUpdater.isAllowedDownloadUrl("https://evil.example/bridge.apk"),
         )
+        assertFalse(
+            GitHubUpdater.isAllowedDownloadUrl("https://user:pass@github.com/bridge.apk"),
+        )
+        assertFalse(
+            GitHubUpdater.isAllowedDownloadUrl("https://github.com:8443/bridge.apk"),
+        )
+        assertFalse(
+            GitHubUpdater.isAllowedDownloadUrl("https://evil.example\\@github.com/bridge.apk"),
+        )
+        assertFalse(GitHubUpdater.isSafeAssetName("."))
+        assertFalse(GitHubUpdater.isSafeAssetName("bad\nname.apk"))
     }
 
     @Test
@@ -486,5 +497,60 @@ class GitHubUpdaterTest {
 
         assertTrue(GitHubUpdater.verifyApkSigningCertificatesMatch(emptySet(), sameCert).isFailure)
         assertTrue(GitHubUpdater.verifyApkSigningCertificatesMatch(prodCert, emptySet()).isFailure)
+
+        // Package name must match installed package even if signing certificate matches.
+        assertTrue(
+            GitHubUpdater.verifyArchivePackageAndSigningCerts("io.bridge.app", "io.bridge.app", prodCert, sameCert).isSuccess,
+        )
+        val wrongPkg = GitHubUpdater.verifyArchivePackageAndSigningCerts("io.bridge.app", "com.evil.clone", prodCert, sameCert)
+        assertTrue(wrongPkg.isFailure)
+        assertTrue(wrongPkg.exceptionOrNull()?.message?.contains("package name mismatch", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun range206MismatchedTotalRestartsFromZeroAndVerifiesSha256() {
+        val payload = ByteArray(16 * 1024) { idx -> (idx * 17 + 3).toByte() }
+        val cacheRoot = kotlin.io.path.createTempDirectory(prefix = "bridge-upd-total-").toFile()
+        File(cacheRoot, "0.2.0").apply { mkdirs() }
+        File(cacheRoot, "0.2.0/bridge-v0.2.0-android.apk.part").writeBytes(payload.copyOfRange(0, 1024))
+
+        lateinit var server: MockHttpServer
+        server = MockHttpServer { path, headers ->
+            when (path) {
+                "/update.json" -> MockHttpResponse(
+                    status = 200,
+                    body = manifestJson("0.2.0", "${server.baseUrl}/bridge.apk", payload),
+                )
+
+                "/bridge.apk" -> if (headers.containsKey("range")) {
+                    // Server reports mismatched total size -> must discard .part and restart from 0.
+                    MockHttpResponse(
+                        status = 206,
+                        reason = "Partial Content",
+                        headers = mapOf("Content-Range" to "bytes 1024-2047/99999"),
+                        body = ByteArray(1024),
+                    )
+                } else {
+                    MockHttpResponse(status = 200, body = payload)
+                }
+
+                else -> MockHttpResponse(404, "Not Found")
+            }
+        }
+        try {
+            val res = GitHubUpdater.checkAndDownloadFromDir(
+                cacheRoot = cacheRoot,
+                currentVersion = "0.1.0",
+                manifestUrl = "${server.baseUrl}/update.json",
+                urlValidator = { it.startsWith(server.baseUrl) },
+                onProgress = {},
+            )
+            assertTrue("Expected Ready after Content-Range total mismatch fallback, got $res", res is UiUpdateStatus.Ready)
+            assertArrayEquals(payload, File((res as UiUpdateStatus.Ready).apkPath).readBytes())
+            assertEquals(2, server.requests.count { it.first == "/bridge.apk" })
+        } finally {
+            server.close()
+            cacheRoot.deleteRecursively()
+        }
     }
 }

@@ -10,6 +10,7 @@ import {
   parseStrictJson,
   resolveMaxDevices,
   sanitizeHolder,
+  sanitizeOrderId,
   type ProviderOutcome,
   type WebhookProviderSecrets,
 } from "./types.ts";
@@ -106,9 +107,9 @@ export async function verifyGumroadWebhook(
     return { kind: "ignore", reason: "Gumroad sale is refunded or disputed" };
   }
 
-  const orderId = fields.sale_id?.trim();
+  const orderId = sanitizeOrderId(fields.sale_id);
   if (!orderId) {
-    return { kind: "reject", status: 400, reason: "missing Gumroad sale_id" };
+    return { kind: "reject", status: 400, reason: "missing or invalid Gumroad sale_id" };
   }
 
   const email = asString(fields.email);
