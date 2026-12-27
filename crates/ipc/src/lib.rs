@@ -2,6 +2,7 @@
 //! Unix socket elsewhere, frames of `u32 LE length ‖ postcard`. Only the current user
 //! can connect.
 
+mod fleet;
 mod license;
 mod status;
 mod transport;
@@ -12,6 +13,10 @@ use bridge_protocol::DeviceId;
 use bridge_protocol::control::ScreenPlacement;
 use serde::{Deserialize, Serialize};
 
+pub use fleet::{
+    ClipboardHistoryEntry, ClipboardHistoryResponse, ControlCapabilitiesDto, ControlCommandDto,
+    ControlResultDto, MediaActionDto, PeerTelemetry,
+};
 pub use license::LicenseStatusDto;
 pub use status::{NodeStatus, PeerStatus};
 pub use transport::{IpcClient, IpcError, IpcHandler, IpcServer, default_endpoint};
@@ -109,6 +114,19 @@ pub enum Request {
         key: String,
     },
     ClearLicense,
+    // --- fleet-core ---
+    SendControl {
+        device: String,
+        command: ControlCommandDto,
+    },
+    WakePeer {
+        device: String,
+    },
+    ClipboardHistory,
+    ReplayClipboardHistory {
+        id: u64,
+    },
+    ClearClipboardHistory,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,6 +166,7 @@ pub struct DaemonSettings {
     pub midi_adaptive: bool,
     pub midi_allowed_ports: Vec<String>,
     pub hotkeys: HotkeySettings,
+    pub clipboard_history_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +227,7 @@ pub struct DeviceEntry {
     pub connected: bool,
     pub granted: Vec<u16>,
     pub last_seen: Option<u64>,
+    pub mac_addrs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +274,9 @@ pub enum Response {
     MidiPorts(Vec<MidiPortInfo>),
     // --- monetization-eng ---
     License(LicenseStatusDto),
+    // --- fleet-core ---
+    ControlResult(ControlResultDto),
+    ClipboardHistory(Vec<ClipboardHistoryEntry>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -291,6 +314,14 @@ pub enum UiEvent {
     TransferUpdated(TransferEntry),
     Log(LogEntry),
     StateChanged(bridge_protocol::control::DeviceState),
+    // --- fleet-core ---
+    PeerPinged {
+        device: DeviceId,
+    },
+    TelemetryUpdated {
+        device: DeviceId,
+        telemetry: PeerTelemetry,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

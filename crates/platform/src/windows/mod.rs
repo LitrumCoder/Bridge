@@ -2,6 +2,7 @@
 
 mod capture;
 mod clipboard;
+mod device_control;
 mod dnd;
 mod inject;
 mod midi;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 pub use capture::WinCapture;
 pub use clipboard::WinClipboard;
+pub use device_control::WinDeviceController;
 pub use dnd::{WinDragSource, WinDropTarget};
 pub use inject::WinInjector;
 pub use midi::WinMidi;

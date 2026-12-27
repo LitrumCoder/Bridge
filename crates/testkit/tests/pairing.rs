@@ -41,9 +41,10 @@ async fn pairing_by_code_trusts_both_sides_and_connects() {
     let on_b = b.handle.trust().get(&a.id).expect("B trusts A");
     assert_eq!(
         on_b.granted.len(),
-        4,
+        bridge_daemon::ALL_PERMISSIONS.len(),
         "own devices get every permission by default"
     );
+    assert!(on_b.granted.contains(&PermissionId::CONTROL));
     assert!(on_a.granted.contains(&PermissionId::INPUT));
     assert!(
         !b.handle.trust().pairing_open(),

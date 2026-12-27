@@ -417,6 +417,7 @@ dependencies = [
  "bridge-core",
  "bridge-discovery",
  "bridge-feature-clipboard",
+ "bridge-feature-control",
  "bridge-feature-files",
  "bridge-feature-input",
  "bridge-feature-midi",
@@ -456,6 +457,17 @@ dependencies = [
  "bridge-core",
  "bridge-platform",
  "bridge-protocol",
+ "tracing",
+]
+
+[[package]]
+name = "bridge-feature-control"
+version = "0.1.0"
+dependencies = [
+ "bridge-core",
+ "bridge-platform",
+ "bridge-protocol",
+ "tokio",
  "tracing",
 ]
 
@@ -589,9 +601,11 @@ dependencies = [
  "bridge-daemon",
  "bridge-discovery",
  "bridge-feature-clipboard",
+ "bridge-feature-control",
  "bridge-feature-files",
  "bridge-feature-input",
  "bridge-feature-midi",
+ "bridge-ipc",
  "bridge-platform",
  "bridge-protocol",
  "bridge-transport",
@@ -1738,6 +1752,7 @@ dependencies = [
  "bitflags",
  "block2",
  "objc2",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 

@@ -60,10 +60,28 @@ fn is_text(f: ClipFormat) -> bool {
     matches!(f, ClipFormat::TEXT | ClipFormat::HTML | ClipFormat::RTF)
 }
 
+/// Called whenever non-sensitive UTF-8 text is copied locally (`peer == None`) or
+/// received inline from a peer (`peer == Some(id)`). The `bool` indicates `concealed`.
+pub type ClipboardTextObserver = Arc<dyn Fn(Option<PeerId>, String, bool) + Send + Sync>;
+
+/// Lightweight handle to push/replay text into the shared clipboard.
+#[derive(Clone)]
+pub struct ClipboardHandle {
+    post: LocalPost,
+}
+
+impl ClipboardHandle {
+    /// Sets the local clipboard to `text` and offers it to all connected peers.
+    pub fn push_text(&self, text: String) {
+        (self.post)(Box::new(Local::PushText(text)));
+    }
+}
+
 type Reply = Sender<Option<Vec<u8>>>;
 
 enum Local {
     Changed(ClipChange),
+    PushText(String),
     Fetch {
         peer: PeerId,
         seq: u64,
@@ -119,6 +137,15 @@ impl ClipboardProvider for RemoteProvider {
     }
 }
 
+/// Renders static inline data for replayed clipboard entries.
+struct StaticTextProvider(Vec<u8>);
+
+impl ClipboardProvider for StaticTextProvider {
+    fn render(&self, format: ClipFormat) -> Option<Vec<u8>> {
+        (format == ClipFormat::TEXT).then(|| self.0.clone())
+    }
+}
+
 struct Fetching {
     buf: Vec<u8>,
     replies: Vec<Reply>,
@@ -140,6 +167,7 @@ pub struct ClipboardFeature {
     /// Our current offer, for peers that connect or start allowing us later.
     last_offer: Option<Offer>,
     sent_to: std::collections::HashSet<PeerId>,
+    text_observer: Option<ClipboardTextObserver>,
 }
 
 impl ClipboardFeature {
@@ -162,7 +190,19 @@ impl ClipboardFeature {
             active: true,
             last_offer: None,
             sent_to: std::collections::HashSet::new(),
+            text_observer: None,
         })
+    }
+
+    pub fn with_text_observer(mut self, observer: ClipboardTextObserver) -> Self {
+        self.text_observer = Some(observer);
+        self
+    }
+
+    pub fn handle(&self) -> ClipboardHandle {
+        ClipboardHandle {
+            post: self.post.clone(),
+        }
     }
 
     fn targets(cx: &FeatureCx<'_>) -> Vec<PeerId> {
@@ -214,6 +254,12 @@ impl ClipboardFeature {
                 }
             };
             let size = data.len() as u64;
+            if f == ClipFormat::TEXT
+                && let Some(obs) = &self.text_observer
+                && let Ok(text) = std::str::from_utf8(&data)
+            {
+                obs(None, text.to_owned(), false);
+            }
             if data.len() <= budget {
                 budget -= data.len();
                 formats.push(Offered {
@@ -235,6 +281,45 @@ impl ClipboardFeature {
         }
         self.offered = formats.iter().map(|o| o.format).collect();
         let Ok(formats) = BoundedVec::try_from_vec(formats) else {
+            return;
+        };
+        self.last_offer = Some(Offer {
+            seq: self.seq,
+            formats,
+        });
+        self.offer_to_new(cx);
+    }
+
+    fn push_text(&mut self, cx: &mut FeatureCx<'_>, text: String) {
+        if !self.config.enabled || !self.active || text.is_empty() {
+            return;
+        }
+        let bytes = text.into_bytes();
+        let size = bytes.len() as u64;
+        self.seq += 1;
+        self.remote = None;
+        self.cached.clear();
+        self.offered = vec![ClipFormat::TEXT];
+        self.sent_to.clear();
+
+        if let Err(e) = self.clipboard.announce(
+            &[ClipFormat::TEXT],
+            Arc::new(StaticTextProvider(bytes.clone())),
+        ) {
+            warn!("cannot set replayed text on local clipboard: {e}");
+        }
+
+        let inline = if bytes.len() <= INLINE_LIMIT {
+            BoundedBytes::new(bytes)
+        } else {
+            self.cached.insert(ClipFormat::TEXT, Arc::new(bytes));
+            None
+        };
+        let Ok(formats) = BoundedVec::try_from_vec(vec![Offered {
+            format: ClipFormat::TEXT,
+            size,
+            inline,
+        }]) else {
             return;
         };
         self.last_offer = Some(Offer {
@@ -271,7 +356,14 @@ impl ClipboardFeature {
             }
             formats.push(o.format);
             if let Some(d) = o.inline {
-                inline.insert(o.format, d.into_vec());
+                let bytes = d.into_vec();
+                if o.format == ClipFormat::TEXT
+                    && let Some(obs) = &self.text_observer
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                {
+                    obs(Some(peer), text.to_owned(), false);
+                }
+                inline.insert(o.format, bytes);
             }
         }
         self.fail_fetches(|(p, _, _)| *p == peer);
@@ -499,6 +591,7 @@ impl Feature for ClipboardFeature {
         };
         match *event {
             Local::Changed(change) => self.local_changed(cx, change),
+            Local::PushText(text) => self.push_text(cx, text),
             Local::Fetch {
                 peer,
                 seq,

@@ -965,3 +965,126 @@ fn layouts_converge_with_both_devices_screens() {
         "editor input is validated"
     );
 }
+
+#[test]
+fn feature_cx_reports_live_grants_in_both_directions() {
+    struct Inspect {
+        seen: Arc<Mutex<Vec<(bool, bool)>>>,
+    }
+    impl Feature for Inspect {
+        fn info(&self) -> FeatureInfo {
+            FeatureInfo {
+                id: FeatureId::CONTROL,
+                name: "control",
+                versions: 1..=1,
+                channel: ChannelClass::Control,
+                permission: None,
+            }
+        }
+        fn on_peer_up(&mut self, cx: &mut FeatureCx<'_>, peer: PeerId, _version: u16) {
+            self.seen.lock().unwrap().push((
+                cx.peer_granted(&peer, PermissionId::CONTROL),
+                cx.peer_allows_us(&peer, PermissionId::CONTROL),
+            ));
+        }
+        fn on_peer_down(&mut self, _: &mut FeatureCx<'_>, _: PeerId, _: PeerDownReason) {}
+        fn on_peer_update(&mut self, cx: &mut FeatureCx<'_>, peer: PeerId) {
+            self.seen.lock().unwrap().push((
+                cx.peer_granted(&peer, PermissionId::CONTROL),
+                cx.peer_allows_us(&peer, PermissionId::CONTROL),
+            ));
+        }
+        fn on_message(
+            &mut self,
+            cx: &mut FeatureCx<'_>,
+            peer: PeerId,
+            _kind: u16,
+            _payload: &[u8],
+        ) -> Result<(), FeatureError> {
+            self.seen.lock().unwrap().push((
+                cx.peer_granted(&peer, PermissionId::CONTROL),
+                cx.peer_allows_us(&peer, PermissionId::CONTROL),
+            ));
+            Ok(())
+        }
+    }
+
+    let seen_a = Arc::new(Mutex::new(Vec::new()));
+    let seen_b = Arc::new(Mutex::new(Vec::new()));
+    let make = |byte, seen: Arc<Mutex<Vec<(bool, bool)>>>| {
+        let mut reg = FeatureRegistry::new();
+        reg.register(Box::new(Inspect { seen })).unwrap();
+        Core::new(
+            CoreConfig {
+                device_id: DeviceId([byte; 32]),
+                name: format!("n{byte}"),
+                platform: Platform::LINUX,
+                app_version: "0.2.0".into(),
+                protocol: PROTOCOL_VERSION,
+                default_grants: vec![PermissionId::CONTROL],
+            },
+            reg,
+            Box::new(TestEntropy(u64::from(byte))),
+        )
+    };
+
+    let mut a = make(10, seen_a.clone());
+    let mut b = make(11, seen_b.clone());
+    let id_a = DeviceId([10; 32]);
+    let id_b = DeviceId([11; 32]);
+    a.handle_connected(
+        Micros(1),
+        ConnectInfo {
+            conn: ConnId(1),
+            role: Role::Initiator,
+            peer: id_b,
+            trusted: true,
+            granted: vec![PermissionId::CONTROL],
+            pair: None,
+            session: SessionToken([1; 16]),
+        },
+    );
+    b.handle_connected(
+        Micros(1),
+        ConnectInfo {
+            conn: ConnId(1),
+            role: Role::Responder,
+            peer: id_a,
+            trusted: true,
+            granted: vec![],
+            pair: None,
+            session: SessionToken([2; 16]),
+        },
+    );
+    fn step(a: &mut Core, b: &mut Core, t: u64) {
+        for _ in 0..16 {
+            let mut moved = false;
+            while let Some(Action::Send {
+                channel, envelope, ..
+            }) = a.poll_action()
+            {
+                b.handle_frame(Micros(t), ConnId(1), channel, &envelope);
+                moved = true;
+            }
+            while let Some(Action::Send {
+                channel, envelope, ..
+            }) = b.poll_action()
+            {
+                a.handle_frame(Micros(t), ConnId(1), channel, &envelope);
+                moved = true;
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+    step(&mut a, &mut b, 2);
+    // B granted nothing to A, while A granted CONTROL to B.
+    assert_eq!(seen_a.lock().unwrap().last().copied(), Some((true, false)));
+    assert_eq!(seen_b.lock().unwrap().last().copied(), Some((false, true)));
+
+    // Now B grants CONTROL to A live.
+    b.set_grants(&id_a, vec![PermissionId::CONTROL]);
+    step(&mut a, &mut b, 3);
+    assert_eq!(seen_a.lock().unwrap().last().copied(), Some((true, true)));
+}

@@ -99,6 +99,7 @@ impl FeatureId {
     pub const CLIPBOARD: Self = Self(2);
     pub const FILES: Self = Self(3);
     pub const MIDI: Self = Self(4);
+    pub const CONTROL: Self = Self(5);
     pub const FIRST_PLUGIN: Self = Self(32768);
 
     pub fn is_plugin(self) -> bool {
@@ -120,6 +121,7 @@ impl fmt::Display for FeatureId {
             Self::CLIPBOARD => f.write_str("clipboard"),
             Self::FILES => f.write_str("files"),
             Self::MIDI => f.write_str("midi"),
+            Self::CONTROL => f.write_str("control"),
             Self(n) => write!(f, "#{n}"),
         }
     }
@@ -134,6 +136,7 @@ impl PermissionId {
     pub const FILES: Self = Self(2);
     pub const CLIPBOARD: Self = Self(3);
     pub const MIDI: Self = Self(4);
+    pub const CONTROL: Self = Self(5);
 }
 
 /// Operating system of a peer. Kept as an open code so that new platforms do not
@@ -210,9 +213,12 @@ mod tests {
     #[test]
     fn feature_ids_display_and_ranges() {
         assert_eq!(FeatureId::MIDI.to_string(), "midi");
+        assert_eq!(FeatureId::CONTROL.to_string(), "control");
         assert_eq!(FeatureId(700).to_string(), "#700");
         assert!(FeatureId(40000).is_plugin());
         assert!(!FeatureId::FILES.is_plugin());
+        assert!(!FeatureId::CONTROL.is_plugin());
+        assert_eq!(PermissionId::CONTROL, PermissionId(5));
     }
 
     #[test]

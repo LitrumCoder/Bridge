@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bridge_protocol::input::{HidUsage, LayoutTag, LockState, MouseButton};
 use tokio::sync::Notify;
 
+pub use crate::device_control::{MockControlAction, MockDeviceController};
+
 use crate::{
     CaptureEvent, CaptureSink, ClipChange, ClipFormat, Clipboard, ClipboardProvider, ClipboardSink,
     Decision, DragSink, DragSource, DropItem, DropProgress, DropSink, DropTarget, InputCapture,
@@ -602,6 +604,7 @@ pub struct MockPlatform {
     pub clipboard: Arc<MockClipboard>,
     pub drag_source: Arc<MockDragSource>,
     pub drop_target: Arc<MockDropTarget>,
+    pub device_control: Arc<MockDeviceController>,
 }
 
 impl MockPlatform {
@@ -613,6 +616,7 @@ impl MockPlatform {
             clipboard: Arc::new(MockClipboard::default()),
             drag_source: Arc::new(MockDragSource::default()),
             drop_target: Arc::new(MockDropTarget::default()),
+            device_control: Arc::new(MockDeviceController::new()),
         }
     }
 

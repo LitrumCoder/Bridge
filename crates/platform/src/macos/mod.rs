@@ -6,6 +6,7 @@
 
 mod capture;
 mod clipboard;
+mod device_control;
 mod dnd;
 mod inject;
 mod layout;
@@ -15,6 +16,7 @@ mod network;
 
 pub use capture::MacCapture;
 pub use clipboard::MacClipboard;
+pub use device_control::MacDeviceController;
 pub use dnd::{MacDragSource, MacDropTarget};
 pub use inject::MacInjector;
 pub use main_thread::run_with_app_loop;

@@ -27,4 +27,6 @@ pub struct PeerStatus {
     pub clock_offset_us: Option<i64>,
     /// Connected, Paused (greyed out in the layout) or Left.
     pub state: DeviceState,
+    /// Latest fleet telemetry reported by the peer, if any.
+    pub telemetry: Option<crate::PeerTelemetry>,
 }

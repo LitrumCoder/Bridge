@@ -87,11 +87,19 @@ pub(crate) struct Outgoing {
     pub(crate) datagram: bool,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PeerGrants {
+    pub(crate) id: PeerId,
+    pub(crate) granted_to_peer: Vec<PermissionId>,
+    pub(crate) granted_to_us: Vec<PermissionId>,
+}
+
 /// What a feature may do while handling an event.
 pub struct FeatureCx<'a> {
     pub(crate) now: Micros,
     pub(crate) feature: FeatureId,
     pub(crate) peers: &'a [PeerView],
+    pub(crate) grants: &'a [PeerGrants],
     pub(crate) out: &'a mut Vec<Outgoing>,
 }
 
@@ -107,6 +115,22 @@ impl FeatureCx<'_> {
 
     pub fn peer(&self, id: &PeerId) -> Option<&PeerView> {
         self.peers.iter().find(|p| p.id == *id)
+    }
+
+    /// Whether we currently grant `perm` to `id`.
+    pub fn peer_granted(&self, id: &PeerId, perm: PermissionId) -> bool {
+        self.grants
+            .iter()
+            .find(|g| g.id == *id)
+            .is_some_and(|g| g.granted_to_peer.contains(&perm))
+    }
+
+    /// Whether `id` currently grants `perm` to us.
+    pub fn peer_allows_us(&self, id: &PeerId, perm: PermissionId) -> bool {
+        self.grants
+            .iter()
+            .find(|g| g.id == *id)
+            .is_some_and(|g| g.granted_to_us.contains(&perm))
     }
 
     /// Queues a message on the feature's channel. Messages to peers that are not active

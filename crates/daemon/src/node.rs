@@ -257,12 +257,14 @@ impl NodeBuilder {
             network_profile: None,
         }));
         let license = self.license.unwrap_or_else(LicenseStore::in_memory);
+        let peer_telemetry = Arc::new(Mutex::new(HashMap::new()));
         let handle = NodeHandle {
             inner: Arc::new(Inner {
                 input: input_tx.clone(),
                 events: events.clone(),
                 connected: connected_rx,
                 status: status.clone(),
+                peer_telemetry: peer_telemetry.clone(),
                 transport: transport.clone(),
                 trust: self.trust.clone(),
                 license: license.clone(),
@@ -286,6 +288,7 @@ impl NodeBuilder {
             events,
             connected: connected_tx,
             status,
+            peer_telemetry,
             trust: self.trust.clone(),
             license,
             machine: DeviceStateMachine::new(self.profiles),
@@ -326,6 +329,7 @@ struct Inner {
     events: broadcast::Sender<NodeEvent>,
     connected: watch::Receiver<HashSet<DeviceId>>,
     status: Arc<Mutex<NodeStatus>>,
+    peer_telemetry: Arc<Mutex<HashMap<DeviceId, bridge_ipc::PeerTelemetry>>>,
     transport: Arc<QuicTransport>,
     trust: Arc<TrustStore>,
     license: Arc<LicenseStore>,
@@ -363,6 +367,29 @@ impl NodeHandle {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Stores or clears live fleet telemetry for a connected peer in [`NodeStatus`].
+    pub fn set_peer_telemetry(&self, peer: DeviceId, telemetry: Option<bridge_ipc::PeerTelemetry>) {
+        {
+            let mut map = self
+                .inner
+                .peer_telemetry
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match telemetry.clone() {
+                Some(t) => {
+                    map.insert(peer, t);
+                }
+                None => {
+                    map.remove(&peer);
+                }
+            }
+        }
+        let mut status = self.inner.status.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = status.peers.iter_mut().find(|p| p.id == peer) {
+            entry.telemetry = telemetry;
+        }
     }
 
     pub fn trust(&self) -> &Arc<TrustStore> {
@@ -1109,6 +1136,7 @@ struct Driver {
     events: broadcast::Sender<NodeEvent>,
     connected: watch::Sender<HashSet<DeviceId>>,
     status: Arc<Mutex<NodeStatus>>,
+    peer_telemetry: Arc<Mutex<HashMap<DeviceId, bridge_ipc::PeerTelemetry>>>,
     trust: Arc<TrustStore>,
     license: Arc<LicenseStore>,
     machine: DeviceStateMachine,
@@ -1383,6 +1411,12 @@ impl Driver {
                     .map(|PeerAddr::Ip(a)| a);
                 self.trust.note_seen(&p.id, &p.name, addr);
             }
+            CoreEvent::PeerDown { peer, .. } => {
+                self.peer_telemetry
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(peer);
+            }
             CoreEvent::Unpaired { peer } => {
                 info!(%peer, "the peer revoked our pairing");
                 self.trust.remove(peer);
@@ -1482,12 +1516,18 @@ impl Driver {
         let peers: Vec<PeerInfo> = self.core.peers();
         let set: HashSet<DeviceId> = peers.iter().map(|p| p.id).collect();
         self.connected.send_replace(set);
+        let tele = self
+            .peer_telemetry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let mut status = self.status.lock().unwrap_or_else(|p| p.into_inner());
         status.state = self.core.local_state();
         status.peers = peers
             .into_iter()
             .map(|p| {
                 let clock = self.core.clock(&p.id);
+                let telemetry = tele.get(&p.id).cloned();
                 PeerStatus {
                     id: p.id,
                     name: p.name,
@@ -1499,6 +1539,7 @@ impl Driver {
                         .core
                         .peer_state(&p.id)
                         .unwrap_or(DeviceState::Connected),
+                    telemetry,
                 }
             })
             .collect();

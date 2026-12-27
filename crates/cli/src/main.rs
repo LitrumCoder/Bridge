@@ -675,6 +675,42 @@ fn print_response(response: Response, as_json: bool) -> Result<(), String> {
                 }
             }
         }
+        Response::ControlResult(r) => {
+            if as_json {
+                println!(
+                    "{}",
+                    json!({ "req_id": r.req_id, "ok": r.ok, "message": r.message })
+                );
+            } else if r.ok {
+                println!("ok: {}", r.message);
+            } else {
+                return Err(r.message);
+            }
+        }
+        Response::ClipboardHistory(entries) => {
+            if as_json {
+                let list: Vec<_> = entries
+                    .iter()
+                    .map(|e| {
+                        json!({
+                            "id": e.id,
+                            "source": e.source.map(|d| d.to_base32()),
+                            "source_name": e.source_name,
+                            "timestamp_ms": e.timestamp_ms,
+                            "text": e.text,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::Value::from(list));
+            } else if entries.is_empty() {
+                println!("clipboard history is empty");
+            } else {
+                for e in entries {
+                    let preview = e.text.lines().next().unwrap_or("");
+                    println!("#{} [{}] {preview}", e.id, e.source_name);
+                }
+            }
+        }
     }
     Ok(())
 }
