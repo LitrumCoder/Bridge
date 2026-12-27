@@ -163,12 +163,21 @@ fn render_ui_plist(exe: &Path) -> String {
     )
 }
 
+#[cfg(windows)]
+fn windows_reg_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("reg.exe")
+}
+
 #[tauri::command]
 async fn get_ui_autostart() -> bool {
     tauri::async_runtime::spawn_blocking(|| {
         #[cfg(windows)]
         {
-            hidden_command("reg")
+            hidden_command(windows_reg_exe())
                 .args([
                     "query",
                     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -211,9 +220,10 @@ async fn set_ui_autostart(enabled: bool) -> Result<(), String> {
         #[cfg(windows)]
         {
             let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+            let reg_exe = windows_reg_exe();
             let status = if enabled {
                 let val = format!("\"{}\"", exe.display());
-                hidden_command("reg")
+                hidden_command(&reg_exe)
                     .args([
                         "add",
                         key,
@@ -227,7 +237,7 @@ async fn set_ui_autostart(enabled: bool) -> Result<(), String> {
                     ])
                     .status()
             } else {
-                hidden_command("reg")
+                hidden_command(&reg_exe)
                     .args(["delete", key, "/v", "BridgeApp", "/f"])
                     .status()
             }

@@ -92,15 +92,14 @@ define_messages! {
 
 impl Validate for Ports {
     fn validate(&self) -> Result<(), DecodeError> {
+        if self.device.chars().any(char::is_control) {
+            return Err(DecodeError::Invalid("control characters in a device name"));
+        }
         for (i, p) in self.ports.iter().enumerate() {
             if self.ports[..i].iter().any(|q| q.id == p.id) {
                 return Err(DecodeError::Invalid("duplicate MIDI port id"));
             }
-            if p.name
-                .chars()
-                .chain(self.device.chars())
-                .any(char::is_control)
-            {
+            if p.name.chars().any(char::is_control) {
                 return Err(DecodeError::Invalid("control characters in a port name"));
             }
         }
@@ -188,5 +187,10 @@ mod tests {
             ports: BoundedVec::try_from_vec(vec![p(1, "a\nb")]).expect("fits"),
         };
         assert!(roundtrip(ctl.into()).is_err());
+        let ctl_empty_ports = Ports {
+            device: BoundedString::truncating("Studio\nPC"),
+            ports: BoundedVec::new(),
+        };
+        assert!(roundtrip(ctl_empty_ports.into()).is_err());
     }
 }

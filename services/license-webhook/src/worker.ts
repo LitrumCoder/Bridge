@@ -82,18 +82,37 @@ export async function handleWorkerFetch(
   const keyPem = env.LICENSE_SIGNING_PRIVATE_KEY_PEM?.trim();
   if (!keyPem) {
     return new Response(
-      JSON.stringify({ ok: false, error: "LICENSE_SIGNING_PRIVATE_KEY_PEM is not configured" }),
-      { status: 500, headers: { "content-type": "application/json; charset=utf-8" } },
+      JSON.stringify({ ok: false, error: "internal server error" }),
+      {
+        status: 500,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      },
     );
   }
-  const signingKey = await importEd25519PrivateKey(keyPem);
-  const store: OrderStore =
-    storeOverride ??
-    (env.LICENSE_ORDERS ? new KvOrderStore(env.LICENSE_ORDERS) : fallbackMemoryStore);
-  const email = buildEmailAdapter(env);
-  const secrets = buildProviderSecrets(env);
-  const handler = createWebhookHandler({ signingKey, store, email, secrets });
-  return handler(request);
+  try {
+    const signingKey = await importEd25519PrivateKey(keyPem);
+    const store: OrderStore =
+      storeOverride ??
+      (env.LICENSE_ORDERS ? new KvOrderStore(env.LICENSE_ORDERS) : fallbackMemoryStore);
+    const email = buildEmailAdapter(env);
+    const secrets = buildProviderSecrets(env);
+    const handler = createWebhookHandler({ signingKey, store, email, secrets });
+    return await handler(request);
+  } catch {
+    return new Response(
+      JSON.stringify({ ok: false, error: "internal server error" }),
+      {
+        status: 500,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      },
+    );
+  }
 }
 
 export default {

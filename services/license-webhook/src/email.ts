@@ -110,8 +110,8 @@ export class ResendEmailAdapter implements EmailAdapter {
       }),
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Resend API error ${res.status}: ${body.slice(0, 200)}`);
+      // Never include upstream error response bodies in thrown errors.
+      throw new Error(`Resend API error ${res.status}`);
     }
     const json = (await res.json().catch(() => ({}))) as { id?: string };
     return {
@@ -164,8 +164,8 @@ export class SmtpWebhookAdapter implements EmailAdapter {
       }),
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`SMTP webhook error ${res.status}: ${body.slice(0, 200)}`);
+      // Never include upstream error response bodies in thrown errors.
+      throw new Error(`SMTP webhook error ${res.status}`);
     }
     return { sent: true, adapter: "smtp-webhook" };
   }

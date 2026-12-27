@@ -2,7 +2,7 @@
  * Paddle Billing webhook verifier (`Paddle-Signature: ts=...;h1=...` with anti-replay timestamp check).
  */
 
-import { hmacSha256Hex, timingSafeEqualHex } from "../crypto.ts";
+import { hmacSha256Hex, timingSafeEqualHex, utf8Encode } from "../crypto.ts";
 import {
   asRecord,
   asString,
@@ -11,12 +11,14 @@ import {
   parseStrictJson,
   resolveMaxDevices,
   sanitizeHolder,
+  sanitizeOrderId,
   type ProviderOutcome,
   type WebhookProviderSecrets,
 } from "./types.ts";
 
 const ISSUE_EVENTS = new Set(["transaction.completed", "subscription.activated"]);
 const DEFAULT_MAX_AGE_SECS = 300;
+const MAX_PADDLE_HASHES = 8;
 
 interface ParsedPaddleSignature {
   ts: number;
@@ -37,8 +39,10 @@ export function parsePaddleSignatureHeader(header: string): ParsedPaddleSignatur
     const val = trimmed.slice(eq + 1).trim();
     if (!val) return null;
     if (key === "ts") {
+      if (tsRaw !== null) return null;
       tsRaw = val;
     } else if (key === "h1") {
+      if (hashes.length >= MAX_PADDLE_HASHES) return null;
       hashes.push(val);
     }
   }
@@ -55,7 +59,7 @@ export function parsePaddleSignatureHeader(header: string): ParsedPaddleSignatur
 
 export async function verifyPaddleWebhook(
   request: Request,
-  _rawBody: Uint8Array,
+  rawBody: Uint8Array,
   rawText: string,
   secrets: WebhookProviderSecrets,
   nowUnix: number,
@@ -84,7 +88,10 @@ export async function verifyPaddleWebhook(
     };
   }
 
-  const signedPayload = `${parsedSig.tsRaw}:${rawText}`;
+  const prefixBytes = utf8Encode(`${parsedSig.tsRaw}:`);
+  const signedPayload = new Uint8Array(prefixBytes.byteLength + rawBody.byteLength);
+  signedPayload.set(prefixBytes, 0);
+  signedPayload.set(rawBody, prefixBytes.byteLength);
   const expectedHash = await hmacSha256Hex(secret, signedPayload);
   const signatureValid = parsedSig.hashes.some((h) => timingSafeEqualHex(expectedHash, h));
   if (!signatureValid) {
@@ -106,9 +113,9 @@ export async function verifyPaddleWebhook(
     return { kind: "ignore", reason: `unhandled Paddle event: ${eventType}` };
   }
 
-  const orderId = asString(data.id);
+  const orderId = sanitizeOrderId(asString(data.id));
   if (!orderId) {
-    return { kind: "reject", status: 400, reason: "missing Paddle transaction/subscription id" };
+    return { kind: "reject", status: 400, reason: "missing or invalid Paddle transaction/subscription id" };
   }
 
   const customData = asRecord(data.custom_data);

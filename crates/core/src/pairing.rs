@@ -216,9 +216,14 @@ pub(crate) struct PairingWindow {
     expires: Micros,
     failures: VecDeque<Micros>,
     locked_until: Option<Micros>,
+    generation: u64,
 }
 
 impl PairingWindow {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn open(
         &mut self,
         now: Micros,
@@ -229,6 +234,7 @@ impl PairingWindow {
         if let Some(until) = self.locked_until.filter(|u| now < *u) {
             return Err(PairingError::Locked { until });
         }
+        self.generation = self.generation.wrapping_add(1);
         self.code = Some(code);
         self.qr = Some(qr);
         self.expires = now + duration;
@@ -236,6 +242,7 @@ impl PairingWindow {
     }
 
     pub(crate) fn close(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.code = None;
         self.qr = None;
     }

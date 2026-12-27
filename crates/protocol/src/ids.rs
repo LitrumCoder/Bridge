@@ -84,8 +84,9 @@ fn unbase32(s: &str) -> Option<Vec<u8>> {
             out.push((buffer >> bits) as u8);
         }
     }
-    // Leftover bits must be padding zeros, otherwise the text is not canonical.
-    (buffer & ((1 << bits) - 1) == 0).then_some(out)
+    // Valid unpadded RFC 4648 base32 always leaves fewer than 5 padding bits (len % 8 in
+    // {0, 2, 4, 5, 7}), and all leftover bits must be zero.
+    (bits < 5 && (buffer & ((1 << bits) - 1)) == 0).then_some(out)
 }
 
 /// Feature a message belongs to. Ranges: 0 core, 1..=255 built-in,
@@ -199,6 +200,10 @@ mod tests {
         assert_eq!(DeviceId::from_base32("abc1"), None);
         assert_eq!(DeviceId::from_base32("mzxw6"), None);
         assert_eq!(unbase32("mz"), None);
+        // Non-canonical trailing base32 character lengths (len % 8 in {1, 3, 6})
+        assert_eq!(unbase32("a"), None);
+        assert_eq!(unbase32("aaa"), None);
+        assert_eq!(unbase32("aaaaaa"), None);
     }
 
     #[test]

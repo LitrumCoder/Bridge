@@ -31,7 +31,10 @@ fn check_frame(frame: &[u8]) {
         return;
     };
     if let Ok(msg) = ControlMessage::from_envelope(&env) {
-        let bytes = msg.to_envelope().expect("decoded message must re-encode").to_bytes();
+        let bytes = msg
+            .to_envelope()
+            .expect("decoded message must re-encode")
+            .to_bytes();
         let again = ControlMessage::from_envelope(&Envelope::parse(&bytes).expect("own envelope"))
             .expect("own encoding must decode");
         assert_eq!(again, msg);

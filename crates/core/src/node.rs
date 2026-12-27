@@ -186,6 +186,8 @@ struct Session {
     early_bytes: usize,
     pake: Option<Pake>,
     pair_key: Option<PairingKey>,
+    /// Responder: pairing window generation bound when `PairStart` was accepted.
+    pair_generation: Option<u64>,
     /// Responder: the hello to continue with once pairing succeeds.
     pending_hello: Option<ClientHello>,
 }
@@ -199,16 +201,20 @@ enum Early {
 /// streams against each other, so a little feature traffic may arrive "early".
 const EARLY_LIMIT_BYTES: usize = 256 * 1024;
 const EARLY_LIMIT_ITEMS: usize = 256;
+/// Upper bound on simultaneous unauthenticated pairing handshakes on the responder.
+const MAX_CONCURRENT_PAIRINGS: usize = 4;
 
 impl Session {
     fn buffer_early(&mut self, item: Early) -> bool {
         let len = match &item {
             Early::Frame(_, b) | Early::Datagram(b) => b.len(),
         };
-        if self.early.len() >= EARLY_LIMIT_ITEMS || self.early_bytes + len > EARLY_LIMIT_BYTES {
+        if self.early.len() >= EARLY_LIMIT_ITEMS
+            || self.early_bytes.saturating_add(len) > EARLY_LIMIT_BYTES
+        {
             return false;
         }
-        self.early_bytes += len;
+        self.early_bytes = self.early_bytes.saturating_add(len);
         self.early.push(item);
         true
     }
@@ -309,7 +315,7 @@ impl Core {
     }
 
     fn publish_layout(&mut self, now: Micros, screens: Vec<ScreenPlacement>) {
-        self.lamport += 1;
+        self.lamport = self.lamport.saturating_add(1).min(u64::MAX - 1);
         let update = LayoutUpdate {
             version: LayoutVersion {
                 counter: self.lamport,
@@ -334,6 +340,9 @@ impl Core {
     }
 
     fn adopt_layout(&mut self, now: Micros, update: LayoutUpdate) {
+        if update.version.counter == u64::MAX {
+            return;
+        }
         if self
             .layout
             .as_ref()
@@ -469,6 +478,7 @@ impl Core {
             early_bytes: 0,
             pake: None,
             pair_key: None,
+            pair_generation: None,
             pending_hello: None,
             info,
         };
@@ -531,7 +541,7 @@ impl Core {
             }
             return;
         }
-        let initiator_waiting = phase != Phase::Active
+        let initiator_waiting = phase == Phase::AwaitServerHello
             && self
                 .sessions
                 .get(&conn)
@@ -562,7 +572,7 @@ impl Core {
     pub fn handle_datagram(&mut self, now: Micros, conn: ConnId, bytes: &[u8]) {
         match self.sessions.get_mut(&conn) {
             Some(s) if s.phase == Phase::Active => {}
-            Some(s) if s.info.role == Role::Initiator && s.phase != Phase::Closing => {
+            Some(s) if s.info.role == Role::Initiator && s.phase == Phase::AwaitServerHello => {
                 // Datagrams are unreliable anyway: past the limit they are just dropped.
                 s.buffer_early(Early::Datagram(bytes.to_vec()));
                 return;
@@ -614,7 +624,7 @@ impl Core {
                     }
                 }
                 Phase::Active if now >= s.next_ping => {
-                    s.pings_sent += 1;
+                    s.pings_sent = s.pings_sent.saturating_add(1);
                     let interval = if s.pings_sent <= CLOCK_FAST_PINGS {
                         CLOCK_FAST_INTERVAL
                     } else {
@@ -836,8 +846,24 @@ impl Core {
                     "pairing is not open on this device",
                 );
             }
+            let active_pairings = self
+                .sessions
+                .values()
+                .filter(|s| {
+                    s.info.role == Role::Responder
+                        && matches!(s.phase, Phase::AwaitPairStart | Phase::AwaitPairConfirm)
+                })
+                .count();
+            if active_pairings >= MAX_CONCURRENT_PAIRINGS {
+                return self.reject(
+                    conn,
+                    CloseCode::RATE_LIMITED,
+                    "too many concurrent pairing attempts",
+                );
+            }
             if let Some(s) = self.sessions.get_mut(&conn) {
                 s.pending_hello = Some(h);
+                s.pair_generation = Some(self.pairing.generation());
                 s.phase = Phase::AwaitPairStart;
                 s.deadline = Some(now + PAIRING_HANDSHAKE_TIMEOUT);
             }
@@ -850,6 +876,7 @@ impl Core {
     }
 
     fn on_pair_start_responder(&mut self, now: Micros, conn: ConnId, p: PairStart) {
+        let generation = self.pairing.generation();
         let Some(secret) = self.pairing.secret(now, p.method) else {
             return self.reject(
                 conn,
@@ -857,17 +884,30 @@ impl Core {
                 "pairing is not open on this device",
             );
         };
-        let Some(peer) = self.sessions.get(&conn).map(|s| s.info.peer) else {
+        let Some((peer, session_gen)) = self
+            .sessions
+            .get(&conn)
+            .map(|s| (s.info.peer, s.pair_generation))
+        else {
             return;
         };
+        if session_gen != Some(generation) {
+            return self.reject(
+                conn,
+                CloseCode::PAIRING_FAILED,
+                "pairing window changed before handshake completed",
+            );
+        }
         let us = self.config.device_id;
         let (pake, msg) = pairing::start(Side::Responder, &secret, peer, us, self.entropy.as_mut());
         let Some(key) = pake.finish(&p.spake) else {
             self.pairing.record_failure(now);
+            self.abort_other_responder_pairings(conn, "pairing window closed");
             return self.pairing_failed(conn, peer, "malformed pairing message");
         };
         if let Some(s) = self.sessions.get_mut(&conn) {
             s.pair_key = Some(key);
+            s.pair_generation = Some(generation);
             s.phase = Phase::AwaitPairConfirm;
         }
         let reply = PairStart {
@@ -897,14 +937,22 @@ impl Core {
         };
         let peer = s.info.peer;
         let role = s.info.role;
+        let session_gen = s.pair_generation;
         let Some(key) = s.pair_key.take() else { return };
         match role {
             Role::Responder => {
+                // Enforce single-attempt semantics even when multiple pairing connections
+                // raced concurrently during the same window.
+                if !self.pairing.is_open(now) || session_gen != Some(self.pairing.generation()) {
+                    return self.pairing_failed(conn, peer, "pairing window is no longer active");
+                }
                 if !key.verify(Side::Initiator, &c.mac) {
                     self.pairing.record_failure(now);
+                    self.abort_other_responder_pairings(conn, "pairing window closed");
                     return self.pairing_failed(conn, peer, "the code does not match");
                 }
                 self.pairing.record_success();
+                self.abort_other_responder_pairings(conn, "pairing completed on another session");
                 let mac = key.confirmation(Side::Responder);
                 self.send_control(conn, PairConfirm { mac }.into());
                 let hello = self.sessions.get_mut(&conn).and_then(|s| {
@@ -932,6 +980,22 @@ impl Core {
                 self.actions
                     .push_back(Action::Event(CoreEvent::Paired { conn, peer, role }));
             }
+        }
+    }
+
+    fn abort_other_responder_pairings(&mut self, keep: ConnId, reason: &str) {
+        let others: Vec<ConnId> = self
+            .sessions
+            .iter()
+            .filter(|(cid, s)| {
+                **cid != keep
+                    && s.info.role == Role::Responder
+                    && matches!(s.phase, Phase::AwaitPairStart | Phase::AwaitPairConfirm)
+            })
+            .map(|(cid, _)| *cid)
+            .collect();
+        for cid in others {
+            self.reject(cid, CloseCode::PAIRING_FAILED, reason);
         }
     }
 

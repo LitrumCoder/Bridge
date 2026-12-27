@@ -39,7 +39,7 @@ export interface WebhookHandlerDeps {
   generateLicenseId?: () => string;
 }
 
-const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class BodyTooLargeError extends Error {
   constructor(limit: number) {
@@ -47,11 +47,21 @@ class BodyTooLargeError extends Error {
   }
 }
 
+class InvalidContentLengthError extends Error {
+  constructor() {
+    super("invalid content-length header");
+  }
+}
+
 async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array> {
   const declaredLen = request.headers.get("content-length");
   if (declaredLen !== null) {
-    const parsed = Number.parseInt(declaredLen, 10);
-    if (Number.isFinite(parsed) && parsed > maxBytes) {
+    const trimmed = declaredLen.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new InvalidContentLengthError();
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed) || parsed > maxBytes) {
       throw new BodyTooLargeError(maxBytes);
     }
   }
@@ -117,9 +127,15 @@ export function createWebhookHandler(deps: WebhookHandlerDeps): (request: Reques
   const maxBodyBytes = deps.maxBodyBytes ?? MAX_BODY_BYTES;
   const getNowUnix = deps.nowUnix ?? (() => Math.floor(Date.now() / 1000));
   const genId = deps.generateLicenseId ?? randomLicenseId;
+  const inFlight = new Map<string, Promise<IssuedOrderRecord>>();
 
   return async (request: Request): Promise<Response> => {
-    const url = new URL(request.url);
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return jsonResponse({ ok: false, error: "invalid request url" }, 400);
+    }
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "GET" && pathname === "/health") {
@@ -140,6 +156,9 @@ export function createWebhookHandler(deps: WebhookHandlerDeps): (request: Reques
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
         return jsonResponse({ ok: false, error: err.message }, 413);
+      }
+      if (err instanceof InvalidContentLengthError) {
+        return jsonResponse({ ok: false, error: err.message }, 400);
       }
       return jsonResponse({ ok: false, error: "failed to read request body" }, 400);
     }
@@ -181,10 +200,8 @@ export function createWebhookHandler(deps: WebhookHandlerDeps): (request: Reques
     const { order } = outcome;
     const orderKey = `${order.provider}:${order.orderId}`;
 
-    // Idempotency check: never issue a duplicate license or send a duplicate email.
-    const existing = await deps.store.get(orderKey);
-    if (existing) {
-      return jsonResponse(
+    const duplicateResponse = (existing: IssuedOrderRecord) =>
+      jsonResponse(
         {
           ok: true,
           duplicate: true,
@@ -200,38 +217,70 @@ export function createWebhookHandler(deps: WebhookHandlerDeps): (request: Reques
         },
         200,
       );
+
+    // Coalesce concurrent identical webhook deliveries before awaiting `store.get`
+    // so two simultaneous requests cannot both miss the store and double-issue.
+    const pending = inFlight.get(orderKey);
+    if (pending) {
+      const existing = await pending;
+      return duplicateResponse(existing);
     }
 
-    const licenseId = genId();
-    const expiresAt =
-      order.days !== null ? nowUnix + order.days * SECS_PER_DAY : undefined;
+    let resolvePending!: (record: IssuedOrderRecord) => void;
+    let rejectPending!: (err: unknown) => void;
+    const gate = new Promise<IssuedOrderRecord>((resolve, reject) => {
+      resolvePending = resolve;
+      rejectPending = reject;
+    });
+    gate.catch(() => {});
+    inFlight.set(orderKey, gate);
 
-    const payload: LicensePayload = {
-      v: SCHEMA_VERSION,
-      plan: order.plan,
-      holder: order.holder,
-      license_id: licenseId,
-      issued_at: nowUnix,
-      ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
-      max_devices: order.maxDevices,
-    };
+    let record: IssuedOrderRecord;
+    try {
+      // Idempotency check: never issue a duplicate license or send a duplicate email.
+      const existing = await deps.store.get(orderKey);
+      if (existing) {
+        resolvePending(existing);
+        return duplicateResponse(existing);
+      }
 
-    const licenseKey = await signLicense(payload, deps.signingKey);
+      const licenseId = genId();
+      const expiresAt =
+        order.days !== null ? nowUnix + order.days * SECS_PER_DAY : undefined;
 
-    const record: IssuedOrderRecord = {
-      orderKey,
-      provider: order.provider,
-      orderId: order.orderId,
-      licenseId,
-      licenseKey,
-      plan: order.plan,
-      holder: order.holder,
-      email: order.email,
-      issuedAt: nowUnix,
-      expiresAt: expiresAt ?? null,
-      maxDevices: order.maxDevices,
-    };
-    await deps.store.put(orderKey, record);
+      const payload: LicensePayload = {
+        v: SCHEMA_VERSION,
+        plan: order.plan,
+        holder: order.holder,
+        license_id: licenseId,
+        issued_at: nowUnix,
+        ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+        max_devices: order.maxDevices,
+      };
+
+      const licenseKey = await signLicense(payload, deps.signingKey);
+
+      record = {
+        orderKey,
+        provider: order.provider,
+        orderId: order.orderId,
+        licenseId,
+        licenseKey,
+        plan: order.plan,
+        holder: order.holder,
+        email: order.email,
+        issuedAt: nowUnix,
+        expiresAt: expiresAt ?? null,
+        maxDevices: order.maxDevices,
+      };
+      await deps.store.put(orderKey, record);
+      resolvePending(record);
+    } catch (err) {
+      rejectPending(err);
+      throw err;
+    } finally {
+      inFlight.delete(orderKey);
+    }
 
     let emailSent = false;
     let emailError: string | undefined;
@@ -241,15 +290,15 @@ export function createWebhookHandler(deps: WebhookHandlerDeps): (request: Reques
           to: order.email,
           holder: order.holder,
           plan: order.plan,
-          licenseId,
-          licenseKey,
-          expiresAt: expiresAt ?? null,
+          licenseId: record.licenseId,
+          licenseKey: record.licenseKey,
+          expiresAt: record.expiresAt,
           orderId: order.orderId,
           provider: order.provider,
         });
         emailSent = res.sent;
-      } catch (err) {
-        emailError = err instanceof Error ? err.message : "email delivery failed";
+      } catch {
+        emailError = "email delivery failed";
       }
     }
 

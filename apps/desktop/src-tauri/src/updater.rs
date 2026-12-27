@@ -32,6 +32,7 @@ const ALLOWED_HOSTS: &[&str] = &[
 const MAX_REDIRECTS: usize = 8;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_SIGNATURE_BYTES: usize = 1024;
+const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(200);
 
 /// Injection-free silent NSIS upgrade + safe relaunch script: paths are passed strictly
@@ -194,9 +195,18 @@ impl Updater {
         let manifest_url_overridden = override_url.is_some();
         let manifest_url = override_url.unwrap_or_else(|| DEFAULT_MANIFEST_URL.to_owned());
         let beta_url = beta_override.unwrap_or_else(|| DEFAULT_BETA_RELEASES_URL.to_owned());
-        let public_key = std::env::var("BRIDGE_UPDATE_PUBKEY")
-            .ok()
-            .or_else(|| option_env!("BRIDGE_UPDATE_PUBKEY").map(str::to_owned))
+        // Prefer compile-time pinned public key; ignore empty runtime overrides so an empty
+        // env var cannot silently disable Ed25519 signature verification.
+        let public_key = option_env!("BRIDGE_UPDATE_PUBKEY")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var("BRIDGE_UPDATE_PUBKEY")
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
             .and_then(|raw| decode_ed25519_pubkey(&raw));
         let config_path = default_config_dir().join("bridge").join("updater.json");
         let cache_dir = default_cache_dir().join("bridge").join("updates");
@@ -454,13 +464,8 @@ impl Updater {
                     resp.status()
                 ));
             }
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| format!("cannot read beta releases list: {e}"))?;
-            if bytes.len() > MAX_MANIFEST_BYTES {
-                return Err("beta releases payload is too large".into());
-            }
+            let bytes =
+                read_bounded_bytes(resp, MAX_MANIFEST_BYTES, "beta releases payload").await?;
             let entries: Vec<GithubReleaseEntry> = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("invalid beta releases JSON: {e}"))?;
             let chosen = entries
@@ -538,13 +543,7 @@ impl Updater {
             .get(header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("cannot read update manifest: {e}"))?;
-        if body.len() > MAX_MANIFEST_BYTES {
-            return Err("update manifest is too large".into());
-        }
+        let body = read_bounded_bytes(resp, MAX_MANIFEST_BYTES, "update manifest").await?;
 
         // Optional Ed25519 signature verification (`update.json.sig`) when a public key is configured.
         if let Some(pubkey) = self.public_key {
@@ -564,13 +563,9 @@ impl Updater {
                     sig_resp.status()
                 ));
             }
-            let sig_bytes = sig_resp
-                .bytes()
-                .await
-                .map_err(|e| format!("cannot read update manifest signature: {e}"))?;
-            if sig_bytes.len() > MAX_SIGNATURE_BYTES {
-                return Err("update manifest signature is too large".into());
-            }
+            let sig_bytes =
+                read_bounded_bytes(sig_resp, MAX_SIGNATURE_BYTES, "update manifest signature")
+                    .await?;
             let sig_text = std::str::from_utf8(&sig_bytes)
                 .map_err(|_| "update manifest signature is not valid UTF-8".to_owned())?;
             verify_manifest_signature(&body, sig_text, &pubkey)?;
@@ -680,7 +675,7 @@ impl Updater {
                 .headers()
                 .get(header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
-                .is_none_or(|cr| content_range_starts_at(cr, existing_len));
+                .is_some_and(|cr| content_range_matches(cr, existing_len, asset.size));
             if range_ok {
                 resume_offset = existing_len;
             } else {
@@ -693,11 +688,26 @@ impl Updater {
             }
         }
 
-        if !download.status().is_success() {
+        if resume_offset > 0 {
+            if download.status() != StatusCode::PARTIAL_CONTENT {
+                return Err(format!(
+                    "update resume returned unexpected HTTP {}",
+                    download.status()
+                ));
+            }
+        } else if download.status() != StatusCode::OK {
             return Err(format!(
                 "update download returned HTTP {}",
                 download.status()
             ));
+        }
+
+        let max_allowed_bytes = asset
+            .size
+            .map(|sz| sz.min(MAX_ASSET_BYTES))
+            .unwrap_or(MAX_ASSET_BYTES);
+        if asset.size.is_some_and(|sz| sz > MAX_ASSET_BYTES) {
+            return Err("update asset size exceeds safety limit".into());
         }
 
         let total = asset
@@ -753,12 +763,17 @@ impl Updater {
                     return Err(format!("update stream interrupted: {e}"));
                 }
             };
+            let chunk_len = bytes.len() as u64;
+            downloaded = downloaded.saturating_add(chunk_len);
+            if downloaded > max_allowed_bytes {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                return Err("update download exceeded expected size limit".into());
+            }
             if let Err(e) = file.write_all(&bytes).await {
                 let _ = file.flush().await;
                 return Err(format!("cannot write update file: {e}"));
             }
-            let chunk_len = bytes.len() as u64;
-            downloaded += chunk_len;
             session_bytes += chunk_len;
             if last_emit.elapsed() >= PROGRESS_THROTTLE {
                 last_emit = Instant::now();
@@ -857,14 +872,66 @@ fn compute_transfer_metrics(
     (Some(bps), eta)
 }
 
-fn content_range_starts_at(header_val: &str, expected_start: u64) -> bool {
-    let Some(rest) = header_val.trim().strip_prefix("bytes ") else {
+async fn read_bounded_bytes(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(format!("{label} is too large"));
+    }
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("cannot read {label}: {e}"))?;
+        if out.len().saturating_add(bytes.len()) > max_bytes {
+            return Err(format!("{label} is too large"));
+        }
+        out.extend_from_slice(&bytes);
+    }
+    Ok(out)
+}
+
+fn content_range_matches(
+    header_val: &str,
+    expected_start: u64,
+    expected_total: Option<u64>,
+) -> bool {
+    let trimmed = header_val.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        return false;
+    }
+    let rest = trimmed[6..].trim();
+    let Some((range_part, total_part)) = rest.split_once('/') else {
         return false;
     };
-    let Some((start_str, _)) = rest.split_once('-') else {
+    let Some((start_str, end_str)) = range_part.split_once('-') else {
         return false;
     };
-    start_str.trim().parse::<u64>().ok() == Some(expected_start)
+    let Ok(start) = start_str.trim().parse::<u64>() else {
+        return false;
+    };
+    let Ok(end) = end_str.trim().parse::<u64>() else {
+        return false;
+    };
+    if start != expected_start || end < start {
+        return false;
+    }
+    let total_str = total_part.trim();
+    if total_str != "*" {
+        let Ok(total) = total_str.parse::<u64>() else {
+            return false;
+        };
+        if end >= total {
+            return false;
+        }
+        if let Some(exp_total) = expected_total
+            && total != exp_total
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn parse_content_range_total(header_val: &str) -> Option<u64> {
@@ -953,6 +1020,9 @@ fn is_loopback_host(host: Option<&str>) -> bool {
 }
 
 pub fn is_allowed_download_url(url: &Url, allow_loopback: bool) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -960,7 +1030,9 @@ pub fn is_allowed_download_url(url: &Url, allow_loopback: bool) -> bool {
     if allow_loopback && url.scheme() == "http" && is_loopback_host(Some(lower.as_str())) {
         return true;
     }
-    url.scheme() == "https" && ALLOWED_HOSTS.contains(&lower.as_str())
+    url.scheme() == "https"
+        && ALLOWED_HOSTS.contains(&lower.as_str())
+        && url.port().is_none_or(|p| p == 443)
 }
 
 pub fn parse_version(raw: &str) -> Option<Version> {
@@ -1240,6 +1312,56 @@ pub fn replace_appimage_with_rollback(
     Ok(backup)
 }
 
+#[cfg(any(windows, test))]
+fn windows_system32_path(rel_parts: &[&str]) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let mut path = root.join("System32");
+    for part in rel_parts {
+        path.push(part);
+    }
+    path
+}
+
+#[cfg(any(windows, test))]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut data = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        data.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -1248,7 +1370,8 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
         let _ = asset_name;
         let lower = file_path.to_string_lossy().to_ascii_lowercase();
         let mut cmd = if lower.ends_with(".msi") {
-            let mut c = Command::new("msiexec");
+            let msiexec = windows_system32_path(&["msiexec.exe"]);
+            let mut c = Command::new(msiexec);
             c.arg("/i").arg(file_path);
             if silent {
                 c.args(["/qn", "/norestart"]);
@@ -1259,7 +1382,9 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
                 .creation_flags(CREATE_NO_WINDOW);
             c
         } else if silent {
-            let mut c = Command::new("powershell.exe");
+            let ps_exe = windows_system32_path(&["WindowsPowerShell", "v1.0", "powershell.exe"]);
+            let encoded = encode_powershell_utf16le_base64(SILENT_NSIS_RELAUNCH_SCRIPT);
+            let mut c = Command::new(ps_exe);
             c.args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1267,8 +1392,8 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
                 "Hidden",
                 "-ExecutionPolicy",
                 "Bypass",
-                "-Command",
-                SILENT_NSIS_RELAUNCH_SCRIPT,
+                "-EncodedCommand",
+                &encoded,
             ])
             .env("BRIDGE_INSTALLER_PATH", file_path)
             .stdin(Stdio::null())
@@ -1284,7 +1409,8 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
             let mut c = Command::new(file_path);
             c.stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
             c
         };
         cmd.spawn()
@@ -1295,6 +1421,7 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
     {
         let _ = (asset_name, silent);
         Command::new("open")
+            .arg("--")
             .arg(file_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1332,8 +1459,13 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
                 .map(|_| ())
                 .map_err(|e| format!("cannot launch AppImage: {e}"))
         } else {
+            let safe_target = if file_path.is_absolute() {
+                file_path.to_path_buf()
+            } else {
+                Path::new(".").join(file_path)
+            };
             Command::new("xdg-open")
-                .arg(file_path)
+                .arg(safe_target)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1497,9 +1629,21 @@ mod tests {
         let local = Url::parse("http://127.0.0.1:8080/update.json").unwrap();
         assert!(!is_allowed_download_url(&local, false));
         assert!(is_allowed_download_url(&local, true));
+        let with_userinfo = Url::parse("https://user:pass@github.com/file.exe").unwrap();
+        assert!(!is_allowed_download_url(&with_userinfo, false));
+        let non_standard_port = Url::parse("https://github.com:8443/file.exe").unwrap();
+        assert!(!is_allowed_download_url(&non_standard_port, false));
         assert!(!is_safe_asset_name("../evil.exe"));
         assert!(!is_safe_asset_name("sub/file.exe"));
         assert!(is_safe_asset_name("Bridge_0.2.0_x64-setup.exe"));
+
+        assert!(content_range_matches("bytes 10-99/100", 10, Some(100)));
+        assert!(!content_range_matches("bytes 10-99/200", 10, Some(100)));
+        assert!(!content_range_matches("bytes 0-99/100", 10, Some(100)));
+        assert!(!content_range_matches("bytes 10-5/100", 10, Some(100)));
+        let ps = windows_system32_path(&["WindowsPowerShell", "v1.0", "powershell.exe"]);
+        assert!(ps.to_string_lossy().contains("System32"));
+        assert!(!encode_powershell_utf16le_base64(SILENT_NSIS_RELAUNCH_SCRIPT).is_empty());
     }
 
     #[test]
@@ -2018,6 +2162,107 @@ mod tests {
             matches!(beta_state, UpdateState::Ready { ref version, .. } if version == "0.2.0-beta.1"),
             "unexpected beta state: {beta_state:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn range_206_without_content_range_or_mismatched_total_restarts_cleanly() {
+        let base_dir =
+            std::env::temp_dir().join(format!("bridge-upd-cr-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let payload = b"0123456789abcdefghijklmnopqrstuvwxyz-secure-resume".to_vec();
+        let good_hash = to_hex(&Sha256::digest(&payload));
+        let asset_name = test_asset_name();
+
+        // Mode 0: 206 missing Content-Range header; Mode 1: 206 with mismatched total size.
+        for (mode, label) in [(0u8, "missing_cr"), (1u8, "wrong_total")] {
+            let dir = base_dir.join(label);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let manifest =
+                make_manifest_json(&base, "0.2.0", asset_name, payload.len(), &good_hash);
+            let data = payload.clone();
+            let asset_hits = Arc::new(AtomicUsize::new(0));
+            let ah_c = asset_hits.clone();
+
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let m = manifest.clone();
+                    let d = data.clone();
+                    let ah = ah_c.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first = req.lines().next().unwrap_or("");
+                        if first.contains("/update.json") {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                m.len()
+                            );
+                            let _ = s.write_all(head.as_bytes()).await;
+                            let _ = s.write_all(m.as_bytes()).await;
+                            return;
+                        }
+                        ah.fetch_add(1, Ordering::SeqCst);
+                        if parse_header(&req, "Range").is_some() {
+                            if mode == 0 {
+                                // Broken proxy returns 206 with NO Content-Range!
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    d.len()
+                                );
+                                let _ = s.write_all(head.as_bytes()).await;
+                                let _ = s.write_all(&d).await;
+                            } else {
+                                // Server serves different version length in Content-Range!
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-{}/{}\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345",
+                                    d.len() + 99,
+                                    d.len() + 100
+                                );
+                                let _ = s.write_all(head.as_bytes()).await;
+                            }
+                            return;
+                        }
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            d.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        let _ = s.write_all(&d).await;
+                    });
+                }
+            });
+
+            let part_dir = dir.join("cache").join("0.2.0");
+            std::fs::create_dir_all(&part_dir).unwrap();
+            std::fs::write(part_dir.join(format!("{asset_name}.part")), &payload[..10]).unwrap();
+
+            let updater = Updater::with_paths(
+                "0.1.0".into(),
+                format!("{base}/update.json"),
+                true,
+                dir.join("updater.json"),
+                dir.join("cache"),
+            );
+            let state = updater.check_and_download(None, false).await;
+            assert!(
+                matches!(state, UpdateState::Ready { ref version, .. } if version == "0.2.0"),
+                "mode {label} must restart cleanly and verify SHA-256: {state:?}"
+            );
+            assert_eq!(
+                asset_hits.load(Ordering::SeqCst),
+                2,
+                "must fallback to fresh GET"
+            );
+            assert_eq!(std::fs::read(part_dir.join(asset_name)).unwrap(), payload);
+        }
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

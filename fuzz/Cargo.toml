@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 bridge-protocol = { path = "../crates/protocol" }
+bridge-license = { path = "../crates/license" }
 
 # Separate workspace: built with nightly, never shipped (ADR-0013, ADR-0014).
 [workspace]
@@ -60,6 +61,20 @@ bench = false
 [[bin]]
 name = "input_payload"
 path = "fuzz_targets/input_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fleet_payload"
+path = "fuzz_targets/fleet_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "license_token"
+path = "fuzz_targets/license_token.rs"
 test = false
 doc = false
 bench = false

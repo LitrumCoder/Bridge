@@ -1349,7 +1349,14 @@ async fn accept_loop(node: NodeHandle) {
                 conn.close(CloseCode::LEAVING, "this device left the group");
             }
             Ok(conn) if conn.kind() == bridge_core::ConnectionKind::Bulk => {
-                tokio::spawn(node.inner.bulk.clone().serve(conn));
+                if node.inner.trust.is_trusted(&conn.peer()) {
+                    tokio::spawn(node.inner.bulk.clone().serve(conn));
+                } else {
+                    conn.close(
+                        CloseCode::NOT_PAIRED,
+                        "bulk connections require a paired device",
+                    );
+                }
             }
             Ok(conn) => {
                 let node = node.clone();
@@ -1884,7 +1891,7 @@ impl Driver {
                 pair,
             } => {
                 let peer = conn.peer();
-                let trusted = self.trust.get(&peer);
+                let trusted = self.trust.get(&peer).filter(|p| !p.is_expired(unix_now()));
                 let connected_peers = self.core.peers().len();
                 if trusted.is_some()
                     && !self.core.peers().iter().any(|p| p.id == peer)

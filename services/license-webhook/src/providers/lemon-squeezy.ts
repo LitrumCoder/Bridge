@@ -11,6 +11,7 @@ import {
   parseStrictJson,
   resolveMaxDevices,
   sanitizeHolder,
+  sanitizeOrderId,
   type ProviderOutcome,
   type WebhookProviderSecrets,
 } from "./types.ts";
@@ -68,9 +69,9 @@ export async function verifyLemonSqueezyWebhook(
 
   const customData = asRecord(meta?.custom_data);
   const firstOrderItem = asRecord(attrs.first_order_item);
-  const orderId = asString(data.id) ?? asString(attrs.order_number);
+  const orderId = sanitizeOrderId(asString(data.id) ?? asString(attrs.order_number));
   if (!orderId) {
-    return { kind: "reject", status: 400, reason: "missing Lemon Squeezy order id" };
+    return { kind: "reject", status: 400, reason: "missing or invalid Lemon Squeezy order id" };
   }
 
   const email = asString(attrs.user_email) ?? asString(customData?.email);

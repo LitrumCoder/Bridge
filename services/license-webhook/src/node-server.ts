@@ -11,18 +11,39 @@ import { importEd25519PrivateKey } from "./license.ts";
 import { MemoryOrderStore } from "./store.ts";
 import { buildEmailAdapter, buildProviderSecrets } from "./worker.ts";
 
-async function readNodeRequestBody(req: IncomingMessage, maxBytes: number): Promise<Uint8Array | null> {
+type NodeBodyReadResult =
+  | { kind: "ok"; bytes: Uint8Array }
+  | { kind: "too_large" }
+  | { kind: "invalid_content_length" };
+
+async function readNodeRequestBody(
+  req: IncomingMessage,
+  maxBytes: number,
+): Promise<NodeBodyReadResult> {
+  const rawCl = req.headers["content-length"];
+  const declared = Array.isArray(rawCl) ? rawCl[0] : rawCl;
+  if (declared !== undefined) {
+    const trimmed = declared.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { kind: "invalid_content_length" };
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed) || parsed > maxBytes) {
+      return { kind: "too_large" };
+    }
+  }
+
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
     total += buf.byteLength;
     if (total > maxBytes) {
-      return null;
+      return { kind: "too_large" };
     }
     chunks.push(buf);
   }
-  return new Uint8Array(Buffer.concat(chunks, total));
+  return { kind: "ok", bytes: new Uint8Array(Buffer.concat(chunks, total)) };
 }
 
 function toWebHeaders(req: IncomingMessage): Headers {
@@ -52,17 +73,27 @@ export function createNodeServer(deps: WebhookHandlerDeps): Server {
 
   return http.createServer(async (req, res) => {
     try {
-      const host = req.headers.host ?? "127.0.0.1";
-      const url = `http://${host}${req.url ?? "/"}`;
+      const rawUrl = req.url ?? "/";
+      if (!rawUrl.startsWith("/") || rawUrl.startsWith("//") || rawUrl.includes("\\")) {
+        res.statusCode = 400;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.setHeader("cache-control", "no-store");
+        res.end(JSON.stringify({ ok: false, error: "invalid request path" }));
+        return;
+      }
+      // Never interpolate the untrusted `Host` header into URL construction.
+      const url = `http://localhost${rawUrl}`;
       const method = req.method ?? "GET";
       const hasBody = method !== "GET" && method !== "HEAD";
 
       let bodyBytes: Uint8Array | undefined;
       if (hasBody) {
         const read = await readNodeRequestBody(req, maxBodyBytes);
-        if (read === null) {
+        if (read.kind === "too_large") {
           res.statusCode = 413;
           res.setHeader("content-type", "application/json; charset=utf-8");
+          res.setHeader("cache-control", "no-store");
+          res.setHeader("connection", "close");
           res.end(
             JSON.stringify({
               ok: false,
@@ -71,7 +102,14 @@ export function createNodeServer(deps: WebhookHandlerDeps): Server {
           );
           return;
         }
-        bodyBytes = read;
+        if (read.kind === "invalid_content_length") {
+          res.statusCode = 400;
+          res.setHeader("content-type", "application/json; charset=utf-8");
+          res.setHeader("cache-control", "no-store");
+          res.end(JSON.stringify({ ok: false, error: "invalid content-length header" }));
+          return;
+        }
+        bodyBytes = read.bytes;
       }
 
       const webReq = new Request(url, {
@@ -82,13 +120,14 @@ export function createNodeServer(deps: WebhookHandlerDeps): Server {
 
       const webRes = await fetchHandler(webReq);
       await writeWebResponse(res, webRes);
-    } catch (err) {
+    } catch {
       res.statusCode = 500;
       res.setHeader("content-type", "application/json; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
       res.end(
         JSON.stringify({
           ok: false,
-          error: err instanceof Error ? err.message : "internal server error",
+          error: "internal server error",
         }),
       );
     }

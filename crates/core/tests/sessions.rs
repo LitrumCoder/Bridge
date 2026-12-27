@@ -1088,3 +1088,195 @@ fn feature_cx_reports_live_grants_in_both_directions() {
     step(&mut a, &mut b, 3);
     assert_eq!(seen_a.lock().unwrap().last().copied(), Some((true, true)));
 }
+
+#[test]
+fn concurrent_pairing_sessions_cannot_bypass_single_attempt_window() {
+    let mut attacker1 = node(11, PROTOCOL_VERSION, None);
+    let mut attacker2 = node(12, PROTOCOL_VERSION, None);
+    let mut responder = node(20, PROTOCOL_VERSION, None);
+
+    let (real_code, _) = responder
+        .core
+        .open_pairing(Micros(1), PAIRING_WINDOW)
+        .unwrap();
+    let wrong_code = if real_code.code() == Some("000000") {
+        "000001"
+    } else {
+        "000000"
+    };
+
+    // Both attackers connect and send ClientHello(Pair) + PairStart concurrently.
+    let mut ia1 = info(1, Role::Initiator, responder.id, false, &[]);
+    ia1.pair = Some(PairingSecret::from_code(wrong_code).unwrap());
+    attacker1.core.handle_connected(Micros(2), ia1);
+    responder.core.handle_connected(
+        Micros(2),
+        info(1001, Role::Responder, attacker1.id, false, &[]),
+    );
+
+    let mut ia2 = info(2, Role::Initiator, responder.id, false, &[]);
+    ia2.pair = Some(PairingSecret::from_code(real_code.code().unwrap()).unwrap());
+    attacker2.core.handle_connected(Micros(2), ia2);
+    responder.core.handle_connected(
+        Micros(2),
+        info(1002, Role::Responder, attacker2.id, false, &[]),
+    );
+
+    // Deliver ClientHello + PairStart from both attackers to responder BEFORE any PairConfirm.
+    for (att, resp_conn) in [
+        (&mut attacker1, ConnId(1001)),
+        (&mut attacker2, ConnId(1002)),
+    ] {
+        for act in std::iter::from_fn(|| att.core.poll_action()) {
+            if let Action::Send {
+                channel, envelope, ..
+            } = act
+            {
+                responder
+                    .core
+                    .handle_frame(Micros(3), resp_conn, channel, &envelope);
+            }
+        }
+    }
+
+    // Deliver responder's PairStart replies back to both attackers so both compute PairConfirm.
+    let resp_replies: Vec<Action> = std::iter::from_fn(|| responder.core.poll_action()).collect();
+    for act in resp_replies {
+        if let Action::Send {
+            conn,
+            channel,
+            envelope,
+        } = act
+        {
+            if conn == ConnId(1001) {
+                attacker1
+                    .core
+                    .handle_frame(Micros(4), ConnId(1), channel, &envelope);
+            } else if conn == ConnId(1002) {
+                attacker2
+                    .core
+                    .handle_frame(Micros(4), ConnId(2), channel, &envelope);
+            }
+        }
+    }
+
+    // Attacker 1 submits wrong PairConfirm first -> burns the single attempt and aborts attacker 2.
+    for act in std::iter::from_fn(|| attacker1.core.poll_action()) {
+        if let Action::Send {
+            channel, envelope, ..
+        } = act
+        {
+            responder
+                .core
+                .handle_frame(Micros(5), ConnId(1001), channel, &envelope);
+        }
+    }
+    let after_fail: Vec<Action> = std::iter::from_fn(|| responder.core.poll_action()).collect();
+    assert!(
+        after_fail.iter().any(|a| matches!(
+            a,
+            Action::Close {
+                conn: ConnId(1002),
+                code: CloseCode::PAIRING_FAILED,
+                ..
+            }
+        )),
+        "failing session must abort concurrent pairing sessions"
+    );
+
+    // Attacker 2's PairConfirm (even with the real code!) must NOT succeed.
+    for act in std::iter::from_fn(|| attacker2.core.poll_action()) {
+        if let Action::Send {
+            channel, envelope, ..
+        } = act
+        {
+            responder
+                .core
+                .handle_frame(Micros(6), ConnId(1002), channel, &envelope);
+        }
+    }
+    assert!(
+        responder.core.peers().is_empty(),
+        "second concurrent pairing session must never pair after first failure"
+    );
+}
+
+#[test]
+fn initiator_rejects_feature_frames_during_unauthenticated_pairing() {
+    let mut a = node(1, PROTOCOL_VERSION, None);
+    let mut ia = info(1, Role::Initiator, DeviceId([2; 32]), false, &[]);
+    ia.pair = Some(PairingSecret::from_code("123456").unwrap());
+    a.core.handle_connected(Micros(1), ia);
+    let _ = std::iter::from_fn(|| a.core.poll_action()).count();
+
+    let env = bridge_protocol::Envelope {
+        feature: ECHO,
+        kind: 1,
+        payload: bridge_protocol::encode_payload(&Note(7)).unwrap(),
+    };
+    a.core.handle_frame(
+        Micros(2),
+        ConnId(1),
+        ChannelClass::Clipboard,
+        &env.to_bytes(),
+    );
+    let acts: Vec<Action> = std::iter::from_fn(|| a.core.poll_action()).collect();
+    assert!(
+        acts.iter().any(|x| matches!(
+            x,
+            Action::Close {
+                code: CloseCode::PROTOCOL_VIOLATION,
+                ..
+            }
+        )),
+        "feature traffic during pairing handshake must be rejected immediately"
+    );
+}
+
+#[test]
+fn layout_update_with_u64_max_counter_is_rejected_without_panic() {
+    use bridge_protocol::control::{
+        ControlMessage, LayoutUpdate, LayoutVersion, RectMm, ScreenPlacement,
+    };
+
+    let mut a = node(1, PROTOCOL_VERSION, None);
+    let mut b = node(2, PROTOCOL_VERSION, None);
+    let (link, _) = connect(&mut a, &mut b, 1, true, Micros(1));
+
+    let poisoned = LayoutUpdate {
+        version: LayoutVersion {
+            counter: u64::MAX,
+            device: b.id,
+        },
+        screens: bridge_protocol::BoundedVec::try_from_vec(vec![ScreenPlacement {
+            device: b.id,
+            screen: 0,
+            px_width: 1920,
+            px_height: 1080,
+            origin_x: 0,
+            origin_y: 0,
+            scale_permille: 1000,
+            rect_mm: RectMm {
+                x: 0.0,
+                y: 0.0,
+                w: 500.0,
+                h: 300.0,
+            },
+        }])
+        .unwrap(),
+    };
+    let wire = ControlMessage::from(poisoned)
+        .to_envelope()
+        .unwrap()
+        .to_bytes();
+    a.core
+        .handle_frame(Micros(2), link.ca, ChannelClass::Control, &wire);
+    let acts: Vec<Action> = std::iter::from_fn(|| a.core.poll_action()).collect();
+    assert!(acts.iter().any(|x| matches!(
+        x,
+        Action::Close {
+            code: CloseCode::PROTOCOL_VIOLATION,
+            ..
+        }
+    )));
+}

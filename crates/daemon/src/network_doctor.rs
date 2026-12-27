@@ -558,20 +558,36 @@ fn detect_firewall_status() -> FirewallStatus {
 
 /// Strictly hardcoded Windows elevated auto-repair PowerShell script.
 /// ZERO dynamic user input is ever interpolated into this script.
+/// Invokes `netsh.exe` via its absolute `%SystemRoot%\System32` path to prevent PATH hijacking.
 pub const WINDOWS_REPAIR_SCRIPT: &str = "\
 $ErrorActionPreference = 'SilentlyContinue'\n\
+$netsh = Join-Path $env:SystemRoot 'System32\\netsh.exe'\n\
 $skip = 'xray|sing-box|singbox|wintun|wireguard|tailscale|vethernet|wsl|docker|hyper-v|vmware|virtualbox|utun|tun|tap|vpn|zerotier|openvpn'\n\
 Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Public' -and ($_.InterfaceAlias -notmatch $skip) } | Set-NetConnectionProfile -NetworkCategory Private\n\
-netsh advfirewall firewall delete rule name=\"Bridge (QUIC UDP 47800)\" | Out-Null\n\
-netsh advfirewall firewall delete rule name=\"Bridge (Discovery UDP 47801)\" | Out-Null\n\
-netsh advfirewall firewall add rule name=\"Bridge (QUIC UDP 47800)\" dir=in action=allow protocol=UDP localport=47800 profile=private enable=yes | Out-Null\n\
-netsh advfirewall firewall add rule name=\"Bridge (Discovery UDP 47801)\" dir=in action=allow protocol=UDP localport=47801 profile=private enable=yes | Out-Null\n\
+& $netsh advfirewall firewall delete rule name=\"Bridge (QUIC UDP 47800)\" | Out-Null\n\
+& $netsh advfirewall firewall delete rule name=\"Bridge (Discovery UDP 47801)\" | Out-Null\n\
+& $netsh advfirewall firewall add rule name=\"Bridge (QUIC UDP 47800)\" dir=in action=allow protocol=UDP localport=47800 profile=private enable=yes | Out-Null\n\
+& $netsh advfirewall firewall add rule name=\"Bridge (Discovery UDP 47801)\" dir=in action=allow protocol=UDP localport=47801 profile=private enable=yes | Out-Null\n\
 $proc = Get-Process -Name bridged -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path\n\
 if ($proc -and (Test-Path -LiteralPath $proc) -and ($proc.ToLower().EndsWith('\\bridged.exe'))) {\n\
-  netsh advfirewall firewall delete rule name=\"Bridge Daemon (Private)\" | Out-Null\n\
-  netsh advfirewall firewall add rule name=\"Bridge Daemon (Private)\" dir=in action=allow program=\"$proc\" profile=private enable=yes | Out-Null\n\
+  & $netsh advfirewall firewall delete rule name=\"Bridge Daemon (Private)\" | Out-Null\n\
+  & $netsh advfirewall firewall add rule name=\"Bridge Daemon (Private)\" dir=in action=allow program=\"$proc\" profile=private enable=yes | Out-Null\n\
 }\n\
 exit 0\n";
+
+/// Returns the absolute path to Windows PowerShell inside `%SystemRoot%\System32`
+/// so neither non-elevated probes nor UAC `runas` can be hijacked via `PATH` or CWD.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_powershell_path() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    root.join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
 
 /// Encodes a PowerShell script as UTF-16LE standard Base64 for `-EncodedCommand`.
 pub fn encode_powershell_utf16le_base64(script: &str) -> String {
@@ -622,8 +638,10 @@ fn run_hidden_powershell(script: &str, timeout: std::time::Duration) -> Result<S
     use std::time::Instant;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const MAX_PROBE_OUTPUT_BYTES: u64 = 1024 * 1024;
     let encoded = encode_powershell_utf16le_base64(script);
-    let mut child = Command::new("powershell.exe")
+    let ps_exe = windows_powershell_path();
+    let mut child = Command::new(&ps_exe)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -639,13 +657,13 @@ fn run_hidden_powershell(script: &str, timeout: std::time::Duration) -> Result<S
         .spawn()
         .map_err(|e| format!("cannot spawn powershell.exe: {e}"))?;
 
-    let mut stdout = child
+    let stdout = child
         .stdout
         .take()
         .ok_or_else(|| "missing stdout pipe".to_owned())?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
+        let _ = stdout.take(MAX_PROBE_OUTPUT_BYTES).read_to_end(&mut buf);
         buf
     });
 
@@ -695,8 +713,9 @@ pub fn repair_windows_network(ctx: &DoctorContext) -> RepairResult {
         let params = format!(
             "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {encoded}"
         );
+        let ps_path = windows_powershell_path();
         let verb_w = wide("runas");
-        let file_w = wide("powershell.exe");
+        let file_w = wide(&ps_path.to_string_lossy());
         let params_w = wide(&params);
 
         // SAFETY: SHELLEXECUTEINFOW is a plain C struct; pointers stay valid for the call.
@@ -847,9 +866,17 @@ wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n";
     fn repair_script_encodes_cleanly_with_hardcoded_rules() {
         assert!(WINDOWS_REPAIR_SCRIPT.contains("localport=47800"));
         assert!(WINDOWS_REPAIR_SCRIPT.contains("localport=47801"));
+        assert!(WINDOWS_REPAIR_SCRIPT.contains("System32\\netsh.exe"));
         assert!(
             WINDOWS_REPAIR_SCRIPT.contains("Set-NetConnectionProfile -NetworkCategory Private")
         );
+        let ps = windows_powershell_path();
+        assert!(
+            ps.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with("powershell.exe")
+        );
+        assert!(ps.to_string_lossy().contains("System32"));
         let b64 = encode_powershell_utf16le_base64("Write-Host hi");
         assert!(!b64.is_empty());
         assert_eq!(b64.len() % 4, 0);

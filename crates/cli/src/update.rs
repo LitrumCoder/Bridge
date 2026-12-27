@@ -30,6 +30,7 @@ const ALLOWED_HOSTS: &[&str] = &[
 const MAX_REDIRECTS: usize = 8;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_SIGNATURE_BYTES: usize = 1024;
+const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Channel {
@@ -118,9 +119,16 @@ pub(crate) struct UpdateOutcome {
 
 pub(crate) async fn run_cli_update(opts: UpdateOptions) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION").to_owned();
-    let pubkey = std::env::var("BRIDGE_UPDATE_PUBKEY")
-        .ok()
-        .or_else(|| option_env!("BRIDGE_UPDATE_PUBKEY").map(str::to_owned))
+    let pubkey = option_env!("BRIDGE_UPDATE_PUBKEY")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("BRIDGE_UPDATE_PUBKEY")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
         .and_then(|raw| decode_ed25519_pubkey(&raw));
     let manifest_override = opts
         .manifest_url
@@ -212,13 +220,7 @@ pub(crate) async fn execute_update(
     if !resp.status().is_success() {
         return Err(format!("update manifest returned HTTP {}", resp.status()));
     }
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("cannot read update manifest: {e}"))?;
-    if body.len() > MAX_MANIFEST_BYTES {
-        return Err("update manifest is too large".into());
-    }
+    let body = read_bounded_bytes(resp, MAX_MANIFEST_BYTES, "update manifest").await?;
 
     if let Some(pk) = public_key {
         let mut sig_url = manifest_url.clone();
@@ -238,13 +240,8 @@ pub(crate) async fn execute_update(
                 sig_resp.status()
             ));
         }
-        let sig_bytes = sig_resp
-            .bytes()
-            .await
-            .map_err(|e| format!("cannot read manifest signature: {e}"))?;
-        if sig_bytes.len() > MAX_SIGNATURE_BYTES {
-            return Err("manifest signature is too large".into());
-        }
+        let sig_bytes =
+            read_bounded_bytes(sig_resp, MAX_SIGNATURE_BYTES, "manifest signature").await?;
         let sig_text = std::str::from_utf8(&sig_bytes)
             .map_err(|_| "manifest signature is not valid UTF-8".to_owned())?;
         verify_manifest_signature(&body, sig_text, &pk)?;
@@ -311,9 +308,29 @@ pub(crate) async fn execute_update(
 
     let part_path = target_dir.join(format!("{}.part", asset.name));
     let mut existing_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-    if asset.size.is_some_and(|sz| existing_len > sz) {
-        let _ = std::fs::remove_file(&part_path);
-        existing_len = 0;
+    if existing_len > 0 {
+        if asset.size.is_some_and(|sz| existing_len == sz) {
+            if file_sha256_hex(&part_path).is_ok_and(|got| got == expected_sha) {
+                std::fs::rename(&part_path, &final_path)
+                    .map_err(|e| format!("cannot finalize downloaded file: {e}"))?;
+                return Ok(UpdateOutcome {
+                    current_version: current_version.to_owned(),
+                    remote_version: candidate.to_string(),
+                    update_available: true,
+                    channel: channel.as_str().to_owned(),
+                    asset_name: Some(asset.name.clone()),
+                    downloaded_path: Some(final_path),
+                    sha256: Some(expected_sha),
+                    html_url: manifest.html_url,
+                    notes: manifest.notes,
+                });
+            }
+            let _ = std::fs::remove_file(&part_path);
+            existing_len = 0;
+        } else if asset.size.is_some_and(|sz| existing_len > sz) {
+            let _ = std::fs::remove_file(&part_path);
+            existing_len = 0;
+        }
     }
 
     let mut resp = {
@@ -335,12 +352,38 @@ pub(crate) async fn execute_update(
             .await
             .map_err(|e| format!("cannot download update after 416 fallback: {e}"))?;
     } else if resp.status() == StatusCode::PARTIAL_CONTENT && existing_len > 0 {
-        resume = true;
+        let range_ok = resp
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|cr| content_range_matches(cr, existing_len, asset.size));
+        if range_ok {
+            resume = true;
+        } else {
+            let _ = std::fs::remove_file(&part_path);
+            resp = client
+                .get(asset_url.clone())
+                .send()
+                .await
+                .map_err(|e| format!("cannot restart update download: {e}"))?;
+        }
     }
 
-    if !resp.status().is_success() {
+    if resume {
+        if resp.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(format!("update resume returned HTTP {}", resp.status()));
+        }
+    } else if resp.status() != StatusCode::OK {
         return Err(format!("update download returned HTTP {}", resp.status()));
     }
+
+    if asset.size.is_some_and(|sz| sz > MAX_ASSET_BYTES) {
+        return Err("update asset size exceeds safety limit".into());
+    }
+    let max_allowed = asset
+        .size
+        .map(|sz| sz.min(MAX_ASSET_BYTES))
+        .unwrap_or(MAX_ASSET_BYTES);
 
     let mut file = if resume {
         tokio::fs::OpenOptions::new()
@@ -355,9 +398,16 @@ pub(crate) async fn execute_update(
             .map_err(|e| format!("cannot create partial file: {e}"))?
     };
 
+    let mut downloaded = if resume { existing_len } else { 0 };
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| format!("download stream interrupted: {e}"))?;
+        downloaded = downloaded.saturating_add(bytes.len() as u64);
+        if downloaded > max_allowed {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            return Err("update download exceeded expected size limit".into());
+        }
         file.write_all(&bytes)
             .await
             .map_err(|e| format!("cannot write update file: {e}"))?;
@@ -417,10 +467,7 @@ async fn resolve_manifest_url(
         if !resp.status().is_success() {
             return Err(format!("beta releases returned HTTP {}", resp.status()));
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("cannot read beta releases: {e}"))?;
+        let bytes = read_bounded_bytes(resp, MAX_MANIFEST_BYTES, "beta releases").await?;
         let entries: Vec<GithubReleaseEntry> = serde_json::from_slice(&bytes)
             .map_err(|e| format!("invalid beta releases JSON: {e}"))?;
         let chosen = entries
@@ -477,7 +524,72 @@ fn is_loopback_host(host: Option<&str>) -> bool {
     matches!(host, Some("127.0.0.1" | "localhost" | "::1"))
 }
 
+async fn read_bounded_bytes(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(format!("{label} is too large"));
+    }
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("cannot read {label}: {e}"))?;
+        if out.len().saturating_add(bytes.len()) > max_bytes {
+            return Err(format!("{label} is too large"));
+        }
+        out.extend_from_slice(&bytes);
+    }
+    Ok(out)
+}
+
+fn content_range_matches(
+    header_val: &str,
+    expected_start: u64,
+    expected_total: Option<u64>,
+) -> bool {
+    let trimmed = header_val.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        return false;
+    }
+    let rest = trimmed[6..].trim();
+    let Some((range_part, total_part)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some((start_str, end_str)) = range_part.split_once('-') else {
+        return false;
+    };
+    let Ok(start) = start_str.trim().parse::<u64>() else {
+        return false;
+    };
+    let Ok(end) = end_str.trim().parse::<u64>() else {
+        return false;
+    };
+    if start != expected_start || end < start {
+        return false;
+    }
+    let total_str = total_part.trim();
+    if total_str != "*" {
+        let Ok(total) = total_str.parse::<u64>() else {
+            return false;
+        };
+        if end >= total {
+            return false;
+        }
+        if let Some(exp_total) = expected_total
+            && total != exp_total
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn is_allowed_download_url(url: &Url, allow_loopback: bool) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -485,7 +597,9 @@ fn is_allowed_download_url(url: &Url, allow_loopback: bool) -> bool {
     if allow_loopback && url.scheme() == "http" && is_loopback_host(Some(lower.as_str())) {
         return true;
     }
-    url.scheme() == "https" && ALLOWED_HOSTS.contains(&lower.as_str())
+    url.scheme() == "https"
+        && ALLOWED_HOSTS.contains(&lower.as_str())
+        && url.port().is_none_or(|p| p == 443)
 }
 
 fn parse_version(raw: &str) -> Option<Version> {
@@ -758,5 +872,36 @@ mod tests {
         let saved = dl.downloaded_path.expect("path");
         assert_eq!(std::fs::read(&saved).expect("read"), payload);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_updater_validates_content_range_and_download_urls() {
+        assert!(content_range_matches("bytes 8-34/35", 8, Some(35)));
+        assert!(!content_range_matches("bytes 0-34/35", 8, Some(35)));
+        assert!(!content_range_matches("bytes 8-34/99", 8, Some(35)));
+        assert!(!content_range_matches("invalid", 8, Some(35)));
+
+        assert!(is_allowed_download_url(
+            &Url::parse(
+                "https://github.com/LitrumCoder/Bridge/releases/latest/download/update.json"
+            )
+            .expect("url"),
+            false
+        ));
+        assert!(!is_allowed_download_url(
+            &Url::parse(
+                "http://github.com/LitrumCoder/Bridge/releases/latest/download/update.json"
+            )
+            .expect("url"),
+            false
+        ));
+        assert!(!is_allowed_download_url(
+            &Url::parse("https://user@github.com/file.exe").expect("url"),
+            false
+        ));
+        assert!(!is_allowed_download_url(
+            &Url::parse("https://github.com:8443/file.exe").expect("url"),
+            false
+        ));
     }
 }

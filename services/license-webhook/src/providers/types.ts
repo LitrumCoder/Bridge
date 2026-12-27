@@ -47,6 +47,11 @@ export function inferPlan(explicit?: string | null, label?: string | null): Lice
   return "pro";
 }
 
+export const MAX_DURATION_DAYS = 36_500;
+export const MAX_ORDER_ID_LEN = 160;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+const utf8Encoder = new TextEncoder();
+
 export function inferDurationDays(
   explicitDays?: number | string | null,
   intervalHint?: string | null,
@@ -54,7 +59,7 @@ export function inferDurationDays(
   if (explicitDays !== undefined && explicitDays !== null && explicitDays !== "") {
     const num = Number(explicitDays);
     if (Number.isFinite(num) && num > 0) {
-      return Math.floor(num);
+      return Math.min(Math.floor(num), MAX_DURATION_DAYS);
     }
     if (num === 0) {
       return null;
@@ -79,7 +84,7 @@ export function resolveMaxDevices(
 ): number {
   if (explicit !== undefined && explicit !== null && explicit !== "") {
     const parsed = Number(explicit);
-    if (Number.isInteger(parsed) && parsed >= 0) {
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 0xffff_ffff) {
       if (plan === "pro" && (parsed === 0 || parsed >= 3)) return parsed;
       if (plan === "team" && (parsed === 0 || parsed >= 10)) return parsed;
     }
@@ -87,10 +92,41 @@ export function resolveMaxDevices(
   return defaultMaxDevices(plan);
 }
 
+function truncateUtf8(input: string, maxBytes: number): string {
+  if (utf8Encoder.encode(input).byteLength <= maxBytes) {
+    return input;
+  }
+  let out = "";
+  let used = 0;
+  for (const ch of input) {
+    const bytes = utf8Encoder.encode(ch).byteLength;
+    if (used + bytes > maxBytes) {
+      break;
+    }
+    out += ch;
+    used += bytes;
+  }
+  return out;
+}
+
 export function sanitizeHolder(raw: string | null | undefined, fallback: string): string {
-  const candidate = (raw ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim();
-  const text = candidate.length > 0 ? candidate : fallback;
-  return text.slice(0, 180);
+  const candidate = (raw ?? "").replace(CONTROL_CHAR_RE, " ").trim();
+  const safeFallback = fallback.replace(CONTROL_CHAR_RE, " ").trim() || "bridge-customer";
+  const text = candidate.length > 0 ? candidate : safeFallback;
+  return truncateUtf8(text, 180).trim() || "bridge-customer";
+}
+
+export function sanitizeOrderId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    utf8Encoder.encode(trimmed).byteLength > MAX_ORDER_ID_LEN ||
+    /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
 }
 
 export function parseStrictJson(rawText: string): Record<string, unknown> | null {
