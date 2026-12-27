@@ -699,9 +699,13 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_bridge_ffi_checksum_func_bridge_version(
     ): Int
+    external fun uniffi_bridge_ffi_checksum_func_is_valid_open_url(
+    ): Int
     external fun uniffi_bridge_ffi_checksum_func_parse_qr_uri(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgeeventlistener_on_event(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_accept_pairing(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_accept_transfer(
     ): Int
@@ -715,9 +719,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_connect_manual(
     ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_decline_pairing(
+    ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_decline_transfer(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_devices(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_diagnose_network(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_forget_profile(
     ): Int
@@ -731,13 +739,19 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_pair_uri(
     ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_pending_pairing_requests(
+    ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_profiles(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_push_clipboard_image(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_push_clipboard_text(
     ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_request_pairing(
+    ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_save_profile(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_send_control(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_send_files(
     ): Int
@@ -772,6 +786,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_transfers(
     ): Int
     external fun uniffi_bridge_ffi_checksum_method_bridgenode_unpair(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_update_local_telemetry(
+    ): Int
+    external fun uniffi_bridge_ffi_checksum_method_bridgenode_wake_peer(
     ): Int
     external fun uniffi_bridge_ffi_checksum_constructor_bridgenode_start(
     ): Int
@@ -810,6 +828,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_bridge_ffi_fn_constructor_bridgenode_start(`config`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_accept_pairing(`ptr`: Long,`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_accept_transfer(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_bridge_ffi_fn_method_bridgenode_activate_license(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -822,9 +842,13 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_bridge_ffi_fn_method_bridgenode_connect_manual(`ptr`: Long,`deviceId`: RustBuffer.ByValue,`addr`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_decline_pairing(`ptr`: Long,`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_decline_transfer(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_bridge_ffi_fn_method_bridgenode_devices(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_diagnose_network(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_forget_profile(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -838,14 +862,20 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_pair_uri(`ptr`: Long,`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_pending_pairing_requests(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_profiles(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_push_clipboard_image(`ptr`: Long,`png`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_bridge_ffi_fn_method_bridgenode_push_clipboard_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_request_pairing(`ptr`: Long,`target`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_save_profile(`ptr`: Long,`name`: RustBuffer.ByValue,`autoJoin`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_send_control(`ptr`: Long,`device`: RustBuffer.ByValue,`command`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_send_files(`ptr`: Long,`deviceId`: RustBuffer.ByValue,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_set_confirm_incoming(`ptr`: Long,`confirm`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -880,8 +910,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_bridge_ffi_fn_method_bridgenode_unpair(`ptr`: Long,`deviceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_update_local_telemetry(`ptr`: Long,`batteryPercent`: RustBuffer.ByValue,`batteryCharging`: Byte,`volume`: RustBuffer.ByValue,`muted`: Byte,`screenLocked`: RustBuffer.ByValue,`activeNetwork`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_bridge_ffi_fn_method_bridgenode_wake_peer(`ptr`: Long,`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_bridge_ffi_fn_func_bridge_version(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_bridge_ffi_fn_func_is_valid_open_url(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_bridge_ffi_fn_func_parse_qr_uri(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_bridge_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1006,10 +1042,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bridge_ffi_checksum_func_bridge_version() and 0xFFFF) != 11746) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bridge_ffi_checksum_func_is_valid_open_url() and 0xFFFF) != 45165) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bridge_ffi_checksum_func_parse_qr_uri() and 0xFFFF) != 13202) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgeeventlistener_on_event() and 0xFFFF) != 7860) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_accept_pairing() and 0xFFFF) != 12119) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_accept_transfer() and 0xFFFF) != 11176) {
@@ -1030,10 +1072,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_connect_manual() and 0xFFFF) != 4517) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_decline_pairing() and 0xFFFF) != 18471) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_decline_transfer() and 0xFFFF) != 61485) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_devices() and 0xFFFF) != 40329) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_diagnose_network() and 0xFFFF) != 62070) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_forget_profile() and 0xFFFF) != 49122) {
@@ -1054,6 +1102,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_pair_uri() and 0xFFFF) != 60924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_pending_pairing_requests() and 0xFFFF) != 63505) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_profiles() and 0xFFFF) != 36159) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1063,7 +1114,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_push_clipboard_text() and 0xFFFF) != 34484) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_request_pairing() and 0xFFFF) != 14660) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_save_profile() and 0xFFFF) != 63343) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_send_control() and 0xFFFF) != 52850) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_send_files() and 0xFFFF) != 23835) {
@@ -1115,6 +1172,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_unpair() and 0xFFFF) != 38487) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_update_local_telemetry() and 0xFFFF) != 37125) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bridge_ffi_checksum_method_bridgenode_wake_peer() and 0xFFFF) != 59669) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bridge_ffi_checksum_constructor_bridgenode_start() and 0xFFFF) != 11804) {
@@ -1306,6 +1369,33 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUByte: FfiConverter<UByte, Byte> {
+    override fun lift(value: Byte): UByte {
+        return value.toUByte()
+    }
+
+    fun lift(value: Int): UByte {
+        return value.toUByte()
+    }
+
+    override fun read(buf: ByteBuffer): UByte {
+        return lift(buf.get())
+    }
+
+    override fun lower(value: UByte): Byte {
+        return value.toByte()
+    }
+
+    override fun allocationSize(value: UByte) = 1UL
+
+    override fun write(value: UByte, buf: ByteBuffer) {
+        buf.put(value.toByte())
+    }
 }
 
 /**
@@ -1912,6 +2002,8 @@ public object FfiConverterTypeBridgeEventListener: FfiConverter<BridgeEventListe
 
 public interface BridgeNodeInterface {
     
+    fun `acceptPairing`(`device`: kotlin.String): kotlin.String
+    
     fun `acceptTransfer`(`id`: kotlin.String)
     
     fun `activateLicense`(`key`: kotlin.String): LicenseStatus
@@ -1924,9 +2016,13 @@ public interface BridgeNodeInterface {
     
     fun `connectManual`(`deviceId`: kotlin.String, `addr`: kotlin.String)
     
+    fun `declinePairing`(`device`: kotlin.String): kotlin.String
+    
     fun `declineTransfer`(`id`: kotlin.String)
     
     fun `devices`(): List<FfiPeer>
+    
+    fun `diagnoseNetwork`(): NetworkDiagnosis
     
     fun `forgetProfile`(`name`: kotlin.String): kotlin.Boolean
     
@@ -1940,13 +2036,19 @@ public interface BridgeNodeInterface {
     
     fun `pairUri`(`uri`: kotlin.String): kotlin.String
     
+    fun `pendingPairingRequests`(): List<FfiIncomingPairRequest>
+    
     fun `profiles`(): List<FfiProfile>
     
     fun `pushClipboardImage`(`png`: kotlin.ByteArray)
     
     fun `pushClipboardText`(`text`: kotlin.String)
     
+    fun `requestPairing`(`target`: kotlin.String): kotlin.String
+    
     fun `saveProfile`(`name`: kotlin.String, `autoJoin`: kotlin.Boolean)
+    
+    fun `sendControl`(`device`: kotlin.String, `command`: ControlCommand): ControlResult
     
     fun `sendFiles`(`deviceId`: kotlin.String, `paths`: List<kotlin.String>): kotlin.String
     
@@ -1981,6 +2083,10 @@ public interface BridgeNodeInterface {
     fun `transfers`(): List<FfiTransfer>
     
     fun `unpair`(`deviceId`: kotlin.String)
+    
+    fun `updateLocalTelemetry`(`batteryPercent`: kotlin.UByte?, `batteryCharging`: kotlin.Boolean, `volume`: kotlin.UByte?, `muted`: kotlin.Boolean, `screenLocked`: kotlin.Boolean?, `activeNetwork`: kotlin.String?)
+    
+    fun `wakePeer`(`device`: kotlin.String)
     
     companion object
 }
@@ -2087,6 +2193,21 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     }
 
     
+    @Throws(FfiException::class)override fun `acceptPairing`(`device`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_accept_pairing(
+        it,
+        
+        FfiConverterString.lower(`device`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `acceptTransfer`(`id`: kotlin.String)
         = 
     callWithHandle {
@@ -2170,6 +2291,21 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     
 
     
+    @Throws(FfiException::class)override fun `declinePairing`(`device`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_decline_pairing(
+        it,
+        
+        FfiConverterString.lower(`device`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `declineTransfer`(`id`: kotlin.String)
         = 
     callWithHandle {
@@ -2188,6 +2324,19 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_devices(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `diagnoseNetwork`(): NetworkDiagnosis {
+            return FfiConverterTypeNetworkDiagnosis.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_diagnose_network(
         it,
         _status)
 }
@@ -2281,6 +2430,19 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     }
     
 
+    override fun `pendingPairingRequests`(): List<FfiIncomingPairRequest> {
+            return FfiConverterSequenceTypeFfiIncomingPairRequest.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_pending_pairing_requests(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
     override fun `profiles`(): List<FfiProfile> {
             return FfiConverterSequenceTypeFfiProfile.lift(
     callWithHandle {
@@ -2321,6 +2483,21 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     
 
     
+    @Throws(FfiException::class)override fun `requestPairing`(`target`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_request_pairing(
+        it,
+        
+        FfiConverterString.lower(`target`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `saveProfile`(`name`: kotlin.String, `autoJoin`: kotlin.Boolean)
         = 
     callWithHandle {
@@ -2333,6 +2510,22 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `sendControl`(`device`: kotlin.String, `command`: ControlCommand): ControlResult {
+            return FfiConverterTypeControlResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_send_control(
+        it,
+        
+        FfiConverterString.lower(`device`),
+        FfiConverterTypeControlCommand.lower(`command`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -2579,6 +2772,38 @@ open class BridgeNode: Disposable, AutoCloseable, BridgeNodeInterface
     
     
 
+    override fun `updateLocalTelemetry`(`batteryPercent`: kotlin.UByte?, `batteryCharging`: kotlin.Boolean, `volume`: kotlin.UByte?, `muted`: kotlin.Boolean, `screenLocked`: kotlin.Boolean?, `activeNetwork`: kotlin.String?)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_update_local_telemetry(
+        it,
+        
+        FfiConverterOptionalUByte.lower(`batteryPercent`),
+        FfiConverterBoolean.lower(`batteryCharging`),
+        FfiConverterOptionalUByte.lower(`volume`),
+        FfiConverterBoolean.lower(`muted`),
+        FfiConverterOptionalBoolean.lower(`screenLocked`),
+        FfiConverterOptionalString.lower(`activeNetwork`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(FfiException::class)override fun `wakePeer`(`device`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_method_bridgenode_wake_peer(
+        it,
+        
+        FfiConverterString.lower(`device`),_status)
+}
+    }
+    
+    
+
     
 
     
@@ -2626,6 +2851,102 @@ public object FfiConverterTypeBridgeNode: FfiConverter<BridgeNode, Long> {
 
     override fun write(value: BridgeNode, buf: ByteBuffer) {
         buf.putLong(lower(value))
+    }
+}
+
+
+
+data class ControlResult (
+    var `ok`: kotlin.Boolean
+    , 
+    var `message`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeControlResult: FfiConverterRustBuffer<ControlResult> {
+    override fun read(buf: ByteBuffer): ControlResult {
+        return ControlResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ControlResult) = (
+            FfiConverterBoolean.allocationSize(value.`ok`) +
+            FfiConverterString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: ControlResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ok`, buf)
+            FfiConverterString.write(value.`message`, buf)
+    }
+}
+
+
+
+data class DiagnosticIssue (
+    var `code`: kotlin.String
+    , 
+    var `severity`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `detail`: kotlin.String
+    , 
+    var `recommendation`: kotlin.String
+    , 
+    var `autoFixable`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDiagnosticIssue: FfiConverterRustBuffer<DiagnosticIssue> {
+    override fun read(buf: ByteBuffer): DiagnosticIssue {
+        return DiagnosticIssue(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DiagnosticIssue) = (
+            FfiConverterString.allocationSize(value.`code`) +
+            FfiConverterString.allocationSize(value.`severity`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`detail`) +
+            FfiConverterString.allocationSize(value.`recommendation`) +
+            FfiConverterBoolean.allocationSize(value.`autoFixable`)
+    )
+
+    override fun write(value: DiagnosticIssue, buf: ByteBuffer) {
+            FfiConverterString.write(value.`code`, buf)
+            FfiConverterString.write(value.`severity`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`detail`, buf)
+            FfiConverterString.write(value.`recommendation`, buf)
+            FfiConverterBoolean.write(value.`autoFixable`, buf)
     }
 }
 
@@ -2689,6 +3010,74 @@ public object FfiConverterTypeFfiConfig: FfiConverterRustBuffer<FfiConfig> {
             FfiConverterBoolean.write(value.`hideName`, buf)
             FfiConverterBoolean.write(value.`confirmIncomingFiles`, buf)
             FfiConverterBoolean.write(value.`enableMdns`, buf)
+    }
+}
+
+
+
+data class FfiIncomingPairRequest (
+    var `deviceId`: kotlin.String
+    , 
+    var `fingerprint`: kotlin.String
+    , 
+    var `sas`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `platform`: kotlin.String
+    , 
+    var `addr`: kotlin.String?
+    , 
+    var `receivedAt`: kotlin.ULong
+    , 
+    var `expiresSecs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiIncomingPairRequest: FfiConverterRustBuffer<FfiIncomingPairRequest> {
+    override fun read(buf: ByteBuffer): FfiIncomingPairRequest {
+        return FfiIncomingPairRequest(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiIncomingPairRequest) = (
+            FfiConverterString.allocationSize(value.`deviceId`) +
+            FfiConverterString.allocationSize(value.`fingerprint`) +
+            FfiConverterString.allocationSize(value.`sas`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`platform`) +
+            FfiConverterOptionalString.allocationSize(value.`addr`) +
+            FfiConverterULong.allocationSize(value.`receivedAt`) +
+            FfiConverterULong.allocationSize(value.`expiresSecs`)
+    )
+
+    override fun write(value: FfiIncomingPairRequest, buf: ByteBuffer) {
+            FfiConverterString.write(value.`deviceId`, buf)
+            FfiConverterString.write(value.`fingerprint`, buf)
+            FfiConverterString.write(value.`sas`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`platform`, buf)
+            FfiConverterOptionalString.write(value.`addr`, buf)
+            FfiConverterULong.write(value.`receivedAt`, buf)
+            FfiConverterULong.write(value.`expiresSecs`, buf)
     }
 }
 
@@ -2804,6 +3193,8 @@ data class FfiPeer (
     , 
     var `platform`: kotlin.String
     , 
+    var `appVersion`: kotlin.String?
+    , 
     var `connected`: kotlin.Boolean
     , 
     var `state`: kotlin.String
@@ -2815,6 +3206,10 @@ data class FfiPeer (
     var `lastSeen`: kotlin.ULong?
     , 
     var `addrs`: List<kotlin.String>
+    , 
+    var `macAddrs`: List<kotlin.String>
+    , 
+    var `telemetry`: PeerTelemetry?
     
 ){
     
@@ -2835,12 +3230,15 @@ public object FfiConverterTypeFfiPeer: FfiConverterRustBuffer<FfiPeer> {
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceUShort.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalTypePeerTelemetry.read(buf),
         )
     }
 
@@ -2849,12 +3247,15 @@ public object FfiConverterTypeFfiPeer: FfiConverterRustBuffer<FfiPeer> {
             FfiConverterString.allocationSize(value.`fingerprint`) +
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`platform`) +
+            FfiConverterOptionalString.allocationSize(value.`appVersion`) +
             FfiConverterBoolean.allocationSize(value.`connected`) +
             FfiConverterString.allocationSize(value.`state`) +
             FfiConverterSequenceUShort.allocationSize(value.`granted`) +
             FfiConverterOptionalULong.allocationSize(value.`rttUs`) +
             FfiConverterOptionalULong.allocationSize(value.`lastSeen`) +
-            FfiConverterSequenceString.allocationSize(value.`addrs`)
+            FfiConverterSequenceString.allocationSize(value.`addrs`) +
+            FfiConverterSequenceString.allocationSize(value.`macAddrs`) +
+            FfiConverterOptionalTypePeerTelemetry.allocationSize(value.`telemetry`)
     )
 
     override fun write(value: FfiPeer, buf: ByteBuffer) {
@@ -2862,12 +3263,15 @@ public object FfiConverterTypeFfiPeer: FfiConverterRustBuffer<FfiPeer> {
             FfiConverterString.write(value.`fingerprint`, buf)
             FfiConverterOptionalString.write(value.`name`, buf)
             FfiConverterString.write(value.`platform`, buf)
+            FfiConverterOptionalString.write(value.`appVersion`, buf)
             FfiConverterBoolean.write(value.`connected`, buf)
             FfiConverterString.write(value.`state`, buf)
             FfiConverterSequenceUShort.write(value.`granted`, buf)
             FfiConverterOptionalULong.write(value.`rttUs`, buf)
             FfiConverterOptionalULong.write(value.`lastSeen`, buf)
             FfiConverterSequenceString.write(value.`addrs`, buf)
+            FfiConverterSequenceString.write(value.`macAddrs`, buf)
+            FfiConverterOptionalTypePeerTelemetry.write(value.`telemetry`, buf)
     }
 }
 
@@ -3178,6 +3582,556 @@ public object FfiConverterTypeLicenseStatus: FfiConverterRustBuffer<LicenseStatu
 
 
 
+data class NetworkDiagnosis (
+    var `os`: kotlin.String
+    , 
+    var `selectedLanIp`: kotlin.String?
+    , 
+    var `advertisedAddrs`: List<kotlin.String>
+    , 
+    var `vpnDefaultRoute`: kotlin.Boolean
+    , 
+    var `vpnAdapterNames`: List<kotlin.String>
+    , 
+    var `mdnsActive`: kotlin.Boolean
+    , 
+    var `udpBeaconActive`: kotlin.Boolean
+    , 
+    var `udpBeaconPort`: kotlin.UShort
+    , 
+    var `quicPort`: kotlin.UShort
+    , 
+    var `issues`: List<DiagnosticIssue>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNetworkDiagnosis: FfiConverterRustBuffer<NetworkDiagnosis> {
+    override fun read(buf: ByteBuffer): NetworkDiagnosis {
+        return NetworkDiagnosis(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterSequenceTypeDiagnosticIssue.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NetworkDiagnosis) = (
+            FfiConverterString.allocationSize(value.`os`) +
+            FfiConverterOptionalString.allocationSize(value.`selectedLanIp`) +
+            FfiConverterSequenceString.allocationSize(value.`advertisedAddrs`) +
+            FfiConverterBoolean.allocationSize(value.`vpnDefaultRoute`) +
+            FfiConverterSequenceString.allocationSize(value.`vpnAdapterNames`) +
+            FfiConverterBoolean.allocationSize(value.`mdnsActive`) +
+            FfiConverterBoolean.allocationSize(value.`udpBeaconActive`) +
+            FfiConverterUShort.allocationSize(value.`udpBeaconPort`) +
+            FfiConverterUShort.allocationSize(value.`quicPort`) +
+            FfiConverterSequenceTypeDiagnosticIssue.allocationSize(value.`issues`)
+    )
+
+    override fun write(value: NetworkDiagnosis, buf: ByteBuffer) {
+            FfiConverterString.write(value.`os`, buf)
+            FfiConverterOptionalString.write(value.`selectedLanIp`, buf)
+            FfiConverterSequenceString.write(value.`advertisedAddrs`, buf)
+            FfiConverterBoolean.write(value.`vpnDefaultRoute`, buf)
+            FfiConverterSequenceString.write(value.`vpnAdapterNames`, buf)
+            FfiConverterBoolean.write(value.`mdnsActive`, buf)
+            FfiConverterBoolean.write(value.`udpBeaconActive`, buf)
+            FfiConverterUShort.write(value.`udpBeaconPort`, buf)
+            FfiConverterUShort.write(value.`quicPort`, buf)
+            FfiConverterSequenceTypeDiagnosticIssue.write(value.`issues`, buf)
+    }
+}
+
+
+
+data class PeerTelemetry (
+    var `batteryPercent`: kotlin.UByte?
+    , 
+    var `batteryCharging`: kotlin.Boolean
+    , 
+    var `volume`: kotlin.UByte?
+    , 
+    var `muted`: kotlin.Boolean
+    , 
+    var `screenLocked`: kotlin.Boolean?
+    , 
+    var `activeNetwork`: kotlin.String?
+    , 
+    var `appVersion`: kotlin.String
+    , 
+    var `canVolume`: kotlin.Boolean
+    , 
+    var `canMedia`: kotlin.Boolean
+    , 
+    var `canLock`: kotlin.Boolean
+    , 
+    var `canSleep`: kotlin.Boolean
+    , 
+    var `canDisplayOff`: kotlin.Boolean
+    , 
+    var `canOpenUrl`: kotlin.Boolean
+    , 
+    var `canPing`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePeerTelemetry: FfiConverterRustBuffer<PeerTelemetry> {
+    override fun read(buf: ByteBuffer): PeerTelemetry {
+        return PeerTelemetry(
+            FfiConverterOptionalUByte.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUByte.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PeerTelemetry) = (
+            FfiConverterOptionalUByte.allocationSize(value.`batteryPercent`) +
+            FfiConverterBoolean.allocationSize(value.`batteryCharging`) +
+            FfiConverterOptionalUByte.allocationSize(value.`volume`) +
+            FfiConverterBoolean.allocationSize(value.`muted`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`screenLocked`) +
+            FfiConverterOptionalString.allocationSize(value.`activeNetwork`) +
+            FfiConverterString.allocationSize(value.`appVersion`) +
+            FfiConverterBoolean.allocationSize(value.`canVolume`) +
+            FfiConverterBoolean.allocationSize(value.`canMedia`) +
+            FfiConverterBoolean.allocationSize(value.`canLock`) +
+            FfiConverterBoolean.allocationSize(value.`canSleep`) +
+            FfiConverterBoolean.allocationSize(value.`canDisplayOff`) +
+            FfiConverterBoolean.allocationSize(value.`canOpenUrl`) +
+            FfiConverterBoolean.allocationSize(value.`canPing`)
+    )
+
+    override fun write(value: PeerTelemetry, buf: ByteBuffer) {
+            FfiConverterOptionalUByte.write(value.`batteryPercent`, buf)
+            FfiConverterBoolean.write(value.`batteryCharging`, buf)
+            FfiConverterOptionalUByte.write(value.`volume`, buf)
+            FfiConverterBoolean.write(value.`muted`, buf)
+            FfiConverterOptionalBoolean.write(value.`screenLocked`, buf)
+            FfiConverterOptionalString.write(value.`activeNetwork`, buf)
+            FfiConverterString.write(value.`appVersion`, buf)
+            FfiConverterBoolean.write(value.`canVolume`, buf)
+            FfiConverterBoolean.write(value.`canMedia`, buf)
+            FfiConverterBoolean.write(value.`canLock`, buf)
+            FfiConverterBoolean.write(value.`canSleep`, buf)
+            FfiConverterBoolean.write(value.`canDisplayOff`, buf)
+            FfiConverterBoolean.write(value.`canOpenUrl`, buf)
+            FfiConverterBoolean.write(value.`canPing`, buf)
+    }
+}
+
+
+
+sealed class AndroidControlEvent {
+    
+    data class SetVolume(
+        val `percent`: kotlin.UByte) : AndroidControlEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class SetMute(
+        val `muted`: kotlin.Boolean) : AndroidControlEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Media(
+        val `action`: io.bridge.ffi.FfiMediaAction) : AndroidControlEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class OpenUrl(
+        val `url`: kotlin.String) : AndroidControlEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    object Ping : AndroidControlEvent()
+    
+    
+    object LockScreen : AndroidControlEvent()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidControlEvent : FfiConverterRustBuffer<AndroidControlEvent>{
+    override fun read(buf: ByteBuffer): AndroidControlEvent {
+        return when(buf.getInt()) {
+            1 -> AndroidControlEvent.SetVolume(
+                FfiConverterUByte.read(buf),
+                )
+            2 -> AndroidControlEvent.SetMute(
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> AndroidControlEvent.Media(
+                FfiConverterTypeFfiMediaAction.read(buf),
+                )
+            4 -> AndroidControlEvent.OpenUrl(
+                FfiConverterString.read(buf),
+                )
+            5 -> AndroidControlEvent.Ping
+            6 -> AndroidControlEvent.LockScreen
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: AndroidControlEvent): ULong = when(value) {
+        is AndroidControlEvent.SetVolume -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUByte.allocationSize(value.`percent`)
+            )
+        }
+        is AndroidControlEvent.SetMute -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`muted`)
+            )
+        }
+        is AndroidControlEvent.Media -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiMediaAction.allocationSize(value.`action`)
+            )
+        }
+        is AndroidControlEvent.OpenUrl -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`url`)
+            )
+        }
+        is AndroidControlEvent.Ping -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is AndroidControlEvent.LockScreen -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: AndroidControlEvent, buf: ByteBuffer) {
+        when(value) {
+            is AndroidControlEvent.SetVolume -> {
+                buf.putInt(1)
+                FfiConverterUByte.write(value.`percent`, buf)
+                Unit
+            }
+            is AndroidControlEvent.SetMute -> {
+                buf.putInt(2)
+                FfiConverterBoolean.write(value.`muted`, buf)
+                Unit
+            }
+            is AndroidControlEvent.Media -> {
+                buf.putInt(3)
+                FfiConverterTypeFfiMediaAction.write(value.`action`, buf)
+                Unit
+            }
+            is AndroidControlEvent.OpenUrl -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`url`, buf)
+                Unit
+            }
+            is AndroidControlEvent.Ping -> {
+                buf.putInt(5)
+                Unit
+            }
+            is AndroidControlEvent.LockScreen -> {
+                buf.putInt(6)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+sealed class ControlCommand {
+    
+    data class SetVolume(
+        val `percent`: kotlin.UByte) : ControlCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class SetMute(
+        val `muted`: kotlin.Boolean) : ControlCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Media(
+        val `action`: io.bridge.ffi.FfiMediaAction) : ControlCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    object LockScreen : ControlCommand()
+    
+    
+    object Sleep : ControlCommand()
+    
+    
+    object DisplayOff : ControlCommand()
+    
+    
+    data class OpenUrl(
+        val `url`: kotlin.String) : ControlCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    object PingDevice : ControlCommand()
+    
+    
+    object Pause : ControlCommand()
+    
+    
+    object Resume : ControlCommand()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeControlCommand : FfiConverterRustBuffer<ControlCommand>{
+    override fun read(buf: ByteBuffer): ControlCommand {
+        return when(buf.getInt()) {
+            1 -> ControlCommand.SetVolume(
+                FfiConverterUByte.read(buf),
+                )
+            2 -> ControlCommand.SetMute(
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> ControlCommand.Media(
+                FfiConverterTypeFfiMediaAction.read(buf),
+                )
+            4 -> ControlCommand.LockScreen
+            5 -> ControlCommand.Sleep
+            6 -> ControlCommand.DisplayOff
+            7 -> ControlCommand.OpenUrl(
+                FfiConverterString.read(buf),
+                )
+            8 -> ControlCommand.PingDevice
+            9 -> ControlCommand.Pause
+            10 -> ControlCommand.Resume
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: ControlCommand): ULong = when(value) {
+        is ControlCommand.SetVolume -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUByte.allocationSize(value.`percent`)
+            )
+        }
+        is ControlCommand.SetMute -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`muted`)
+            )
+        }
+        is ControlCommand.Media -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiMediaAction.allocationSize(value.`action`)
+            )
+        }
+        is ControlCommand.LockScreen -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ControlCommand.Sleep -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ControlCommand.DisplayOff -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ControlCommand.OpenUrl -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`url`)
+            )
+        }
+        is ControlCommand.PingDevice -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ControlCommand.Pause -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ControlCommand.Resume -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: ControlCommand, buf: ByteBuffer) {
+        when(value) {
+            is ControlCommand.SetVolume -> {
+                buf.putInt(1)
+                FfiConverterUByte.write(value.`percent`, buf)
+                Unit
+            }
+            is ControlCommand.SetMute -> {
+                buf.putInt(2)
+                FfiConverterBoolean.write(value.`muted`, buf)
+                Unit
+            }
+            is ControlCommand.Media -> {
+                buf.putInt(3)
+                FfiConverterTypeFfiMediaAction.write(value.`action`, buf)
+                Unit
+            }
+            is ControlCommand.LockScreen -> {
+                buf.putInt(4)
+                Unit
+            }
+            is ControlCommand.Sleep -> {
+                buf.putInt(5)
+                Unit
+            }
+            is ControlCommand.DisplayOff -> {
+                buf.putInt(6)
+                Unit
+            }
+            is ControlCommand.OpenUrl -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`url`, buf)
+                Unit
+            }
+            is ControlCommand.PingDevice -> {
+                buf.putInt(8)
+                Unit
+            }
+            is ControlCommand.Pause -> {
+                buf.putInt(9)
+                Unit
+            }
+            is ControlCommand.Resume -> {
+                buf.putInt(10)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 
 
 sealed class FfiException: kotlin.Exception() {
@@ -3237,6 +4191,42 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
     }
 
 }
+
+
+
+
+enum class FfiMediaAction {
+    
+    PLAY_PAUSE,
+    NEXT,
+    PREV,
+    STOP;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiMediaAction: FfiConverterRustBuffer<FfiMediaAction> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiMediaAction.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiMediaAction) = 4UL
+
+    override fun write(value: FfiMediaAction, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 
@@ -3322,6 +4312,15 @@ sealed class FfiNodeEvent {
         companion object
     }
     
+    data class IncomingPairingRequest(
+        val `request`: io.bridge.ffi.FfiIncomingPairRequest) : FfiNodeEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
     data class IncomingTransfer(
         val `id`: kotlin.String, 
         val `deviceId`: kotlin.String, 
@@ -3362,6 +4361,15 @@ sealed class FfiNodeEvent {
         companion object
     }
     
+    data class ControlCommand(
+        val `command`: io.bridge.ffi.AndroidControlEvent) : FfiNodeEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -3393,21 +4401,27 @@ public object FfiConverterTypeFfiNodeEvent : FfiConverterRustBuffer<FfiNodeEvent
             6 -> FfiNodeEvent.Unpaired(
                 FfiConverterString.read(buf),
                 )
-            7 -> FfiNodeEvent.IncomingTransfer(
+            7 -> FfiNodeEvent.IncomingPairingRequest(
+                FfiConverterTypeFfiIncomingPairRequest.read(buf),
+                )
+            8 -> FfiNodeEvent.IncomingTransfer(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterUInt.read(buf),
                 FfiConverterULong.read(buf),
                 FfiConverterSequenceString.read(buf),
                 )
-            8 -> FfiNodeEvent.TransferUpdated(
+            9 -> FfiNodeEvent.TransferUpdated(
                 FfiConverterTypeFfiTransfer.read(buf),
                 )
-            9 -> FfiNodeEvent.ClipboardText(
+            10 -> FfiNodeEvent.ClipboardText(
                 FfiConverterString.read(buf),
                 )
-            10 -> FfiNodeEvent.ClipboardImage(
+            11 -> FfiNodeEvent.ClipboardImage(
                 FfiConverterByteArray.read(buf),
+                )
+            12 -> FfiNodeEvent.ControlCommand(
+                FfiConverterTypeAndroidControlEvent.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -3455,6 +4469,13 @@ public object FfiConverterTypeFfiNodeEvent : FfiConverterRustBuffer<FfiNodeEvent
                 + FfiConverterString.allocationSize(value.`deviceId`)
             )
         }
+        is FfiNodeEvent.IncomingPairingRequest -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiIncomingPairRequest.allocationSize(value.`request`)
+            )
+        }
         is FfiNodeEvent.IncomingTransfer -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -3485,6 +4506,13 @@ public object FfiConverterTypeFfiNodeEvent : FfiConverterRustBuffer<FfiNodeEvent
             (
                 4UL
                 + FfiConverterByteArray.allocationSize(value.`png`)
+            )
+        }
+        is FfiNodeEvent.ControlCommand -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeAndroidControlEvent.allocationSize(value.`command`)
             )
         }
     }
@@ -3520,8 +4548,13 @@ public object FfiConverterTypeFfiNodeEvent : FfiConverterRustBuffer<FfiNodeEvent
                 FfiConverterString.write(value.`deviceId`, buf)
                 Unit
             }
-            is FfiNodeEvent.IncomingTransfer -> {
+            is FfiNodeEvent.IncomingPairingRequest -> {
                 buf.putInt(7)
+                FfiConverterTypeFfiIncomingPairRequest.write(value.`request`, buf)
+                Unit
+            }
+            is FfiNodeEvent.IncomingTransfer -> {
+                buf.putInt(8)
                 FfiConverterString.write(value.`id`, buf)
                 FfiConverterString.write(value.`deviceId`, buf)
                 FfiConverterUInt.write(value.`items`, buf)
@@ -3530,18 +4563,23 @@ public object FfiConverterTypeFfiNodeEvent : FfiConverterRustBuffer<FfiNodeEvent
                 Unit
             }
             is FfiNodeEvent.TransferUpdated -> {
-                buf.putInt(8)
+                buf.putInt(9)
                 FfiConverterTypeFfiTransfer.write(value.`transfer`, buf)
                 Unit
             }
             is FfiNodeEvent.ClipboardText -> {
-                buf.putInt(9)
+                buf.putInt(10)
                 FfiConverterString.write(value.`text`, buf)
                 Unit
             }
             is FfiNodeEvent.ClipboardImage -> {
-                buf.putInt(10)
+                buf.putInt(11)
                 FfiConverterByteArray.write(value.`png`, buf)
+                Unit
+            }
+            is FfiNodeEvent.ControlCommand -> {
+                buf.putInt(12)
+                FfiConverterTypeAndroidControlEvent.write(value.`command`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -3549,6 +4587,38 @@ public object FfiConverterTypeFfiNodeEvent : FfiConverterRustBuffer<FfiNodeEvent
 }
 
 
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
+    override fun read(buf: ByteBuffer): kotlin.UByte? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUByte.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UByte?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUByte.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UByte?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUByte.write(value, buf)
+        }
+    }
+}
 
 
 
@@ -3578,6 +4648,38 @@ public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
         } else {
             buf.put(1)
             FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalBoolean: FfiConverterRustBuffer<kotlin.Boolean?> {
+    override fun read(buf: ByteBuffer): kotlin.Boolean? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterBoolean.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Boolean?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterBoolean.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Boolean?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterBoolean.write(value, buf)
         }
     }
 }
@@ -3684,6 +4786,38 @@ public object FfiConverterOptionalTypeFfiQrPreview: FfiConverterRustBuffer<FfiQr
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypePeerTelemetry: FfiConverterRustBuffer<PeerTelemetry?> {
+    override fun read(buf: ByteBuffer): PeerTelemetry? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypePeerTelemetry.read(buf)
+    }
+
+    override fun allocationSize(value: PeerTelemetry?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypePeerTelemetry.allocationSize(value)
+        }
+    }
+
+    override fun write(value: PeerTelemetry?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypePeerTelemetry.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceUShort: FfiConverterRustBuffer<List<kotlin.UShort>> {
     override fun read(buf: ByteBuffer): List<kotlin.UShort> {
         val len = buf.getInt()
@@ -3730,6 +4864,62 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeDiagnosticIssue: FfiConverterRustBuffer<List<DiagnosticIssue>> {
+    override fun read(buf: ByteBuffer): List<DiagnosticIssue> {
+        val len = buf.getInt()
+        return List<DiagnosticIssue>(len) {
+            FfiConverterTypeDiagnosticIssue.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<DiagnosticIssue>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeDiagnosticIssue.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<DiagnosticIssue>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeDiagnosticIssue.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiIncomingPairRequest: FfiConverterRustBuffer<List<FfiIncomingPairRequest>> {
+    override fun read(buf: ByteBuffer): List<FfiIncomingPairRequest> {
+        val len = buf.getInt()
+        return List<FfiIncomingPairRequest>(len) {
+            FfiConverterTypeFfiIncomingPairRequest.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiIncomingPairRequest>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiIncomingPairRequest.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiIncomingPairRequest>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiIncomingPairRequest.write(it, buf)
         }
     }
 }
@@ -3850,6 +5040,17 @@ public object FfiConverterSequenceTypeFfiTransfer: FfiConverterRustBuffer<List<F
     UniffiLib.uniffi_bridge_ffi_fn_func_bridge_version(
     
         _status)
+}
+    )
+    }
+    
+ fun `isValidOpenUrl`(`url`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bridge_ffi_fn_func_is_valid_open_url(
+    
+        
+        FfiConverterString.lower(`url`),_status)
 }
     )
     }

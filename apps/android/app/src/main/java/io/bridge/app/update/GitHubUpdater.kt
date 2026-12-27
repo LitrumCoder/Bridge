@@ -3,6 +3,8 @@ package io.bridge.app.update
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -32,6 +34,12 @@ data class UpdateManifest(
     val assets: List<UpdateAsset>,
 )
 
+internal data class ContentRangeInfo(
+    val start: Long,
+    val end: Long,
+    val total: Long?,
+)
+
 object GitHubUpdater {
     const val DEFAULT_MANIFEST_URL =
         "https://github.com/LitrumCoder/Bridge/releases/latest/download/update.json"
@@ -46,6 +54,7 @@ object GitHubUpdater {
     private const val PROGRESS_INTERVAL_MS = 200L
     private val SEMVER_REGEX = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$""")
     private val SHA256_REGEX = Regex("""^[0-9a-f]{64}$""")
+    private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
 
     private data class ParsedSemver(
         val major: Int,
@@ -99,6 +108,17 @@ object GitHubUpdater {
         return cand > cur
     }
 
+    fun isVersionSkipped(candidate: String, skippedVersion: String?): Boolean {
+        if (skippedVersion.isNullOrBlank()) return false
+        val cand = parseVersion(candidate)
+        val skip = parseVersion(skippedVersion)
+        return if (cand != null && skip != null) {
+            cand == skip
+        } else {
+            candidate.trim().removePrefix("v") == skippedVersion.trim().removePrefix("v")
+        }
+    }
+
     fun normalizeSha256(raw: String): String? {
         val normalized = raw.trim().lowercase()
         return normalized.takeIf { SHA256_REGEX.matches(it) }
@@ -115,6 +135,16 @@ object GitHubUpdater {
         val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
         val host = uri.host?.lowercase() ?: return false
         return uri.scheme?.lowercase() == "https" && ALLOWED_HOSTS.contains(host)
+    }
+
+    internal fun parseContentRange(header: String?): ContentRangeInfo? {
+        if (header.isNullOrBlank()) return null
+        val m = CONTENT_RANGE_REGEX.matchEntire(header.trim()) ?: return null
+        val start = m.groupValues[1].toLongOrNull() ?: return null
+        val end = m.groupValues[2].toLongOrNull() ?: return null
+        val total = m.groupValues[3].takeIf { it != "*" }?.toLongOrNull()
+        if (start < 0L || end < start) return null
+        return ContentRangeInfo(start, end, total)
     }
 
     fun parseManifestJson(json: String): UpdateManifest? {
@@ -147,6 +177,11 @@ object GitHubUpdater {
     fun selectApkAsset(assets: List<UpdateAsset>): UpdateAsset? =
         assets.firstOrNull { it.name.lowercase().endsWith(".apk") }
 
+    fun sha256Hex(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
     fun fileSha256Hex(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
@@ -160,6 +195,66 @@ object GitHubUpdater {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    fun signingCertDigests(rawCertificates: List<ByteArray>): Set<String> =
+        rawCertificates
+            .filter { it.isNotEmpty() }
+            .map { sha256Hex(it) }
+            .toSet()
+
+    /**
+     * Pure certificate-matching check executed before launching Android's APK installer.
+     * Succeeds when installed app and downloaded APK share at least one signing certificate digest.
+     */
+    fun verifyApkSigningCertificatesMatch(
+        installedCertDigests: Set<String>,
+        downloadedCertDigests: Set<String>,
+    ): Result<Unit> {
+        if (installedCertDigests.isEmpty()) {
+            return Result.failure(
+                SecurityException("Cannot read signing certificate of the installed Bridge app"),
+            )
+        }
+        if (downloadedCertDigests.isEmpty()) {
+            return Result.failure(
+                SecurityException("Downloaded APK does not contain a valid signing certificate"),
+            )
+        }
+        if (installedCertDigests.intersect(downloadedCertDigests).isEmpty()) {
+            return Result.failure(
+                SecurityException(
+                    "APK signing certificate mismatch: this update is signed with a different key. " +
+                        "Uninstall the current version before installing this release, or install a build signed with the same key.",
+                ),
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    fun verifyApkSigningCertificates(context: Context, apkFile: File): Result<Unit> {
+        val installed = extractInstalledSigningCertDigests(context)
+        val archive = extractArchiveSigningCertDigests(context, apkFile)
+        return verifyApkSigningCertificatesMatch(installed, archive)
+    }
+
+    fun canInstallPackages(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+
+    fun buildUnknownSourcesSettingsIntent(packageName: String): Intent =
+        Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:$packageName"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    /**
+     * Cleans up obsolete cached releases while preserving non-empty in-progress `.part` files
+     * of newer versions (when the final `.apk` is not yet completed) so HTTP Range resume works.
+     */
     fun cleanupOldCache(cacheRoot: File, currentVersion: String) {
         val current = parseVersion(currentVersion) ?: return
         val entries = cacheRoot.listFiles() ?: return
@@ -175,17 +270,24 @@ object GitHubUpdater {
             } else {
                 entry.listFiles()?.forEach { child ->
                     if (child.isFile && child.name.endsWith(".part")) {
-                        child.delete()
+                        val completedTarget = File(entry, child.name.removeSuffix(".part"))
+                        if (completedTarget.isFile || child.length() <= 0L) {
+                            child.delete()
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun openAllowedConnection(initialUrl: String): HttpURLConnection {
+    internal fun openAllowedConnection(
+        initialUrl: String,
+        rangeStart: Long? = null,
+        urlValidator: (String) -> Boolean = ::isAllowedDownloadUrl,
+    ): HttpURLConnection {
         var current = initialUrl
         repeat(MAX_REDIRECTS) {
-            if (!isAllowedDownloadUrl(current)) {
+            if (!urlValidator(current)) {
                 throw SecurityException("Disallowed update URL host: $current")
             }
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
@@ -193,6 +295,9 @@ object GitHubUpdater {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", "BridgeAndroid")
+                if (rangeStart != null && rangeStart > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeStart-")
+                }
             }
             val code = conn.responseCode
             if (code in 300..399) {
@@ -213,13 +318,38 @@ object GitHubUpdater {
         context: Context,
         currentVersion: String,
         silentErrors: Boolean,
+        skippedVersion: String? = null,
+        ignoreSkipped: Boolean = false,
+        onProgress: (UiUpdateStatus) -> Unit,
+    ): UiUpdateStatus = checkAndDownloadFromDir(
+        cacheRoot = File(context.cacheDir, "updates"),
+        currentVersion = currentVersion,
+        manifestUrl = DEFAULT_MANIFEST_URL,
+        skippedVersion = skippedVersion,
+        ignoreSkipped = ignoreSkipped,
+        silentErrors = silentErrors,
+        urlValidator = ::isAllowedDownloadUrl,
+        onProgress = onProgress,
+    )
+
+    internal fun checkAndDownloadFromDir(
+        cacheRoot: File,
+        currentVersion: String,
+        manifestUrl: String = DEFAULT_MANIFEST_URL,
+        skippedVersion: String? = null,
+        ignoreSkipped: Boolean = false,
+        silentErrors: Boolean = false,
+        urlValidator: (String) -> Boolean = ::isAllowedDownloadUrl,
         onProgress: (UiUpdateStatus) -> Unit,
     ): UiUpdateStatus {
-        val cacheRoot = File(context.cacheDir, "updates")
         cleanupOldCache(cacheRoot, currentVersion)
         onProgress(UiUpdateStatus.Checking)
         return try {
-            val manifestConn = openAllowedConnection(DEFAULT_MANIFEST_URL)
+            val manifestConn = openAllowedConnection(
+                initialUrl = manifestUrl,
+                rangeStart = null,
+                urlValidator = urlValidator,
+            )
             val manifestBody = try {
                 if (manifestConn.responseCode !in 200..299) {
                     throw IllegalStateException("Manifest returned HTTP ${manifestConn.responseCode}")
@@ -242,6 +372,12 @@ object GitHubUpdater {
                 onProgress(st)
                 return st
             }
+            if (!ignoreSkipped && isVersionSkipped(manifest.version, skippedVersion)) {
+                val st = UiUpdateStatus.Skipped(manifest.version)
+                onProgress(st)
+                return st
+            }
+
             val asset = selectApkAsset(manifest.assets)
                 ?: throw IllegalStateException("No APK asset found in release")
             if (!isSafeAssetName(asset.name)) {
@@ -264,55 +400,24 @@ object GitHubUpdater {
             }
 
             val partFile = File(versionDir, "${asset.name}.part")
-            partFile.delete()
-            val dlConn = openAllowedConnection(asset.url)
-            try {
-                if (dlConn.responseCode !in 200..299) {
-                    throw IllegalStateException("Download returned HTTP ${dlConn.responseCode}")
-                }
-                val total = asset.size ?: dlConn.contentLengthLong.takeIf { it > 0L }
-                onProgress(UiUpdateStatus.Downloading(manifest.version, 0L, total))
-                val md = MessageDigest.getInstance("SHA-256")
-                var downloaded = 0L
-                var lastEmit = System.currentTimeMillis()
-                dlConn.inputStream.use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            md.update(buf, 0, n)
-                            output.write(buf, 0, n)
-                            downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmit >= PROGRESS_INTERVAL_MS) {
-                                lastEmit = now
-                                onProgress(UiUpdateStatus.Downloading(manifest.version, downloaded, total))
-                            }
-                        }
-                        output.fd.sync()
-                    }
-                }
-                val actualSha = md.digest().joinToString("") { "%02x".format(it) }
-                if (actualSha != expectedSha) {
-                    partFile.delete()
-                    throw SecurityException("SHA-256 verification failed; APK discarded")
-                }
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
-                }
-                val ready = UiUpdateStatus.Ready(
-                    version = manifest.version,
-                    apkPath = finalFile.absolutePath,
-                    sha256 = expectedSha,
-                    notes = manifest.notes,
-                )
-                onProgress(ready)
-                ready
-            } finally {
-                dlConn.disconnect()
-            }
+            downloadWithResume(
+                version = manifest.version,
+                asset = asset,
+                expectedSha = expectedSha,
+                partFile = partFile,
+                finalFile = finalFile,
+                urlValidator = urlValidator,
+                onProgress = onProgress,
+            )
+
+            val ready = UiUpdateStatus.Ready(
+                version = manifest.version,
+                apkPath = finalFile.absolutePath,
+                sha256 = expectedSha,
+                notes = manifest.notes,
+            )
+            onProgress(ready)
+            ready
         } catch (t: Throwable) {
             val st = if (silentErrors) {
                 UiUpdateStatus.Idle
@@ -324,8 +429,203 @@ object GitHubUpdater {
         }
     }
 
+    private fun downloadWithResume(
+        version: String,
+        asset: UpdateAsset,
+        expectedSha: String,
+        partFile: File,
+        finalFile: File,
+        urlValidator: (String) -> Boolean,
+        onProgress: (UiUpdateStatus) -> Unit,
+    ) {
+        var existingBytes = if (partFile.isFile) partFile.length() else 0L
+        if (asset.size != null && existingBytes > asset.size) {
+            partFile.delete()
+            existingBytes = 0L
+        }
+        if (asset.size != null && existingBytes == asset.size && existingBytes > 0L) {
+            if (runCatching { fileSha256Hex(partFile) }.getOrNull() == expectedSha) {
+                promotePartFile(partFile, finalFile)
+                return
+            }
+            partFile.delete()
+            existingBytes = 0L
+        }
+
+        var attemptRangeStart: Long? = existingBytes.takeIf { it > 0L }
+        var attempts = 0
+        while (attempts < 2) {
+            attempts += 1
+            val dlConn = openAllowedConnection(
+                initialUrl = asset.url,
+                rangeStart = attemptRangeStart,
+                urlValidator = urlValidator,
+            )
+            try {
+                val code = dlConn.responseCode
+                if (code == 416 && attemptRangeStart != null) {
+                    // Range Not Satisfiable: discard stale .part and restart from byte 0.
+                    partFile.delete()
+                    attemptRangeStart = null
+                    continue
+                }
+
+                val resumeOffset: Long
+                val appendMode: Boolean
+                val totalBytes: Long?
+
+                when {
+                    code == HttpURLConnection.HTTP_PARTIAL && attemptRangeStart != null -> {
+                        val cr = parseContentRange(dlConn.getHeaderField("Content-Range"))
+                        if (cr == null || cr.start != attemptRangeStart) {
+                            // Server returned unexpected Content-Range; restart cleanly from 0.
+                            partFile.delete()
+                            attemptRangeStart = null
+                            continue
+                        }
+                        resumeOffset = attemptRangeStart
+                        appendMode = true
+                        totalBytes = cr.total
+                            ?: asset.size
+                            ?: dlConn.contentLengthLong.takeIf { it > 0L }?.let { resumeOffset + it }
+                    }
+
+                    code == HttpURLConnection.HTTP_OK -> {
+                        // Server ignored Range or this is a fresh full download.
+                        resumeOffset = 0L
+                        appendMode = false
+                        totalBytes = asset.size ?: dlConn.contentLengthLong.takeIf { it > 0L }
+                    }
+
+                    else -> throw IllegalStateException("Download returned HTTP $code")
+                }
+
+                var downloaded = resumeOffset
+                onProgress(
+                    UiUpdateStatus.Downloading(
+                        version = version,
+                        downloaded = downloaded,
+                        total = totalBytes,
+                        resumed = appendMode && resumeOffset > 0L,
+                    ),
+                )
+
+                var lastEmit = System.currentTimeMillis()
+                dlConn.inputStream.use { input ->
+                    FileOutputStream(partFile, appendMode).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= PROGRESS_INTERVAL_MS) {
+                                lastEmit = now
+                                onProgress(
+                                    UiUpdateStatus.Downloading(
+                                        version = version,
+                                        downloaded = downloaded,
+                                        total = totalBytes,
+                                        resumed = appendMode && resumeOffset > 0L,
+                                    ),
+                                )
+                            }
+                        }
+                        output.fd.sync()
+                    }
+                }
+
+                onProgress(
+                    UiUpdateStatus.Downloading(
+                        version = version,
+                        downloaded = downloaded,
+                        total = totalBytes ?: downloaded,
+                        resumed = appendMode && resumeOffset > 0L,
+                    ),
+                )
+
+                // Always verify full-file SHA-256 across byte 0..EOF after download/resume.
+                val actualSha = fileSha256Hex(partFile)
+                if (actualSha != expectedSha) {
+                    partFile.delete()
+                    throw SecurityException("SHA-256 verification failed; APK discarded")
+                }
+                promotePartFile(partFile, finalFile)
+                return
+            } finally {
+                dlConn.disconnect()
+            }
+        }
+        throw IllegalStateException("Failed to complete resumable APK download")
+    }
+
+    private fun promotePartFile(partFile: File, finalFile: File) {
+        if (finalFile.exists()) {
+            finalFile.delete()
+        }
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+    }
+
+    private fun extractInstalledSigningCertDigests(context: Context): Set<String> {
+        val pm = context.packageManager
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+        }.getOrNull()
+        return signingCertDigests(rawSigningCertificates(info))
+    }
+
+    private fun extractArchiveSigningCertDigests(context: Context, apkFile: File): Set<String> {
+        val pm = context.packageManager
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+        }.getOrNull()
+        return signingCertDigests(rawSigningCertificates(info))
+    }
+
+    private fun rawSigningCertificates(info: PackageInfo?): List<ByteArray> {
+        if (info == null) return emptyList()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo != null) {
+                val certs = buildList {
+                    signingInfo.apkContentsSigners?.forEach { add(it.toByteArray()) }
+                    signingInfo.signingCertificateHistory?.forEach { add(it.toByteArray()) }
+                }
+                if (certs.isNotEmpty()) return certs
+            }
+        }
+        @Suppress("DEPRECATION")
+        return info.signatures?.map { it.toByteArray() }.orEmpty()
+    }
+
     /**
-     * Opens the system APK installer for a verified file in cacheDir/updates/.
+     * Verifies SHA-256 and signing certificate compatibility, then opens the system APK installer.
      * Returns false if Android first requires granting "Install unknown apps" permission.
      */
     fun launchApkInstall(activity: Activity, apkFile: File, expectedSha256: String): Boolean {
@@ -333,16 +633,10 @@ object GitHubUpdater {
         if (actual != normalizeSha256(expectedSha256)) {
             throw SecurityException("Cached APK failed SHA-256 verification")
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !activity.packageManager.canRequestPackageInstalls()
-        ) {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${activity.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.startActivity(settingsIntent)
+        verifyApkSigningCertificates(activity, apkFile).getOrThrow()
+
+        if (!canInstallPackages(activity)) {
+            activity.startActivity(buildUnknownSourcesSettingsIntent(activity.packageName))
             return false
         }
         val uri = FileProvider.getUriForFile(

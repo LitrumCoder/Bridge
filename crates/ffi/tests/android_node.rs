@@ -7,16 +7,19 @@ use std::time::{Duration, Instant};
 use bridge_core::state::StateCommand;
 use bridge_daemon::{NodeBuilder, TrustStore, bind_transport};
 use bridge_feature_clipboard::{ClipboardConfig, ClipboardFeature};
+use bridge_feature_control::{ControlConfig, ControlFeature};
 use bridge_feature_files::{FilesConfig, FilesFeature, TransferState};
 use bridge_feature_input::{InputConfig, InputFeature, Wake};
 use bridge_ffi::{
-    BridgeEventListener, BridgeNode, FfiConfig, FfiMouseButton, FfiNodeEvent, bridge_version,
-    parse_qr_uri,
+    AndroidControlEvent, BridgeEventListener, BridgeNode, ControlCommand, FfiConfig,
+    FfiMediaAction, FfiMouseButton, FfiNodeEvent, bridge_version, is_valid_open_url, parse_qr_uri,
 };
 use bridge_platform::ClipFormat;
 use bridge_platform::Platform;
+use bridge_platform::device_control::{MockControlAction, MockDeviceController};
 use bridge_platform::mock::{Injected, MockCapture, MockClipboard, MockInjector, MockScreens};
 use bridge_protocol::FeatureId;
+use bridge_protocol::fleet::{ControlCommand as WireControlCommand, MediaAction};
 use bridge_protocol::input::{HidUsage, MouseButton};
 use bridge_transport::DeviceIdentity;
 
@@ -478,4 +481,356 @@ fn ffi_node_exposes_license_trial_activate_and_clear() {
     assert!(cleared.active);
 
     node.shutdown();
+
+    // Verify Free-tier soft gating for Fleet Control and Wake-on-LAN after trial ends.
+    let free_data = root.join("free-data");
+    std::fs::create_dir_all(&free_data).unwrap();
+    std::fs::write(free_data.join("license.toml"), "trial_started_at = 1\n").unwrap();
+    let free_node = BridgeNode::start(
+        FfiConfig {
+            name: "Phone-Free".into(),
+            data_dir: free_data.to_string_lossy().into_owned(),
+            incoming_dir: root.join("free-in").to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        Arc::new(RecordingListener::default()),
+    )
+    .unwrap();
+    let free_status = free_node.license_status();
+    assert_eq!(free_status.tier, "free");
+    assert!(!free_status.fleet_control_enabled);
+    assert!(
+        free_node
+            .send_control("peer".into(), ControlCommand::PingDevice)
+            .unwrap_err()
+            .to_string()
+            .contains("Bridge Pro")
+    );
+    assert!(
+        free_node
+            .wake_peer("peer".into())
+            .unwrap_err()
+            .to_string()
+            .contains("Bridge Pro")
+    );
+    free_node.shutdown();
+}
+
+#[test]
+fn fleet_control_telemetry_wol_and_network_doctor() {
+    assert!(is_valid_open_url("https://example.com/docs".into()));
+    assert!(!is_valid_open_url("javascript:alert(1)".into()));
+    assert!(!is_valid_open_url("file:///etc/passwd".into()));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let desk_dir = tmp.path().join("desktop");
+    let android_dir = tmp.path().join("android");
+    let android_in = android_dir.join("incoming");
+
+    let desk_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let desk_ctrl = Arc::new(MockDeviceController::new());
+    desk_ctrl.update_telemetry(|t| {
+        t.battery_percent = Some(77);
+        t.battery_charging = true;
+        t.volume = Some(45);
+        t.muted = false;
+        t.active_network = Some("Studio-5G".into());
+        t.lan_macs = vec![[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x42]];
+    });
+
+    let (desk_node, desk_control_handle) = desk_rt.block_on(async {
+        let identity = DeviceIdentity::load_or_create(&desk_dir.join("identity")).unwrap();
+        let trust = TrustStore::open(&desk_dir.join("trust.toml")).unwrap();
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let transport = bind_transport(addr, identity, trust.clone()).unwrap();
+
+        let mut builder = NodeBuilder::new("Studio-PC", trust);
+        let cfg = ControlConfig {
+            app_version: "0.2.0".into(),
+            poll_interval: Duration::from_millis(100),
+            broadcast_interval: Duration::from_millis(300),
+            command_timeout: Duration::from_secs(5),
+        };
+        let (ctrl_feature, ctrl_handle) = ControlFeature::new(
+            desk_ctrl.clone(),
+            cfg,
+            builder.local_sender(FeatureId::CONTROL).into_post(),
+        );
+        builder = builder.feature(ctrl_feature).unwrap();
+        let handle = builder.start(transport).unwrap();
+        (handle, ctrl_handle)
+    });
+
+    let listener = Arc::new(RecordingListener::default());
+    let android = BridgeNode::start(
+        FfiConfig {
+            name: "Pixel-Fleet".into(),
+            data_dir: android_dir.to_string_lossy().into_owned(),
+            incoming_dir: android_in.to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        listener.clone(),
+    )
+    .unwrap();
+
+    // 1. Network Doctor runs cleanly and reports Android context.
+    let diag = android.diagnose_network();
+    assert_eq!(diag.os, "android");
+    assert!(diag.quic_port > 0);
+    assert!(!diag.mdns_active);
+    assert!(!diag.udp_beacon_active);
+
+    // 2. Pair via QR URI and wait for telemetry + MAC sync.
+    let invite = desk_rt.block_on(desk_node.open_pairing()).unwrap();
+    let paired_desk_id = android.pair_uri(invite.qr_uri).unwrap();
+    assert_eq!(paired_desk_id, desk_node.device_id().to_base32());
+
+    assert!(
+        listener.wait_until(Duration::from_secs(5), |_| {
+            android.devices().iter().any(|p| {
+                p.id == paired_desk_id
+                    && p.connected
+                    && p.telemetry
+                        .as_ref()
+                        .is_some_and(|t| t.battery_percent == Some(77) && t.volume == Some(45))
+                    && p.mac_addrs.iter().any(|m| m == "aa:bb:cc:dd:ee:42")
+            })
+        }),
+        "devices={:?}",
+        android.devices()
+    );
+
+    // 3. Push Android local telemetry -> desktop receives it.
+    android.update_local_telemetry(
+        Some(64),
+        true,
+        Some(80),
+        false,
+        Some(false),
+        Some("Pixel-WiFi".into()),
+    );
+    let android_dev_id =
+        bridge_protocol::DeviceId::from_base32(&android.status().device_id).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(snap) = desk_control_handle.telemetry(&android_dev_id)
+            && snap.telemetry.battery_percent == Some(64)
+            && snap.telemetry.volume == Some(80)
+        {
+            assert!(snap.telemetry.battery_charging);
+            assert_eq!(
+                snap.telemetry.active_network.as_ref().map(|s| s.as_str()),
+                Some("Pixel-WiFi")
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "desktop never received Android local telemetry"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    // 4. Android sends Fleet Control commands to desktop (volume, mute, media, open_url, ping).
+    let res = android
+        .send_control(
+            paired_desk_id.clone(),
+            ControlCommand::SetVolume { percent: 82 },
+        )
+        .unwrap();
+    assert!(res.ok, "SetVolume failed: {res:?}");
+    let res = android
+        .send_control(
+            paired_desk_id.clone(),
+            ControlCommand::SetMute { muted: true },
+        )
+        .unwrap();
+    assert!(res.ok);
+    let res = android
+        .send_control(
+            paired_desk_id.clone(),
+            ControlCommand::Media {
+                action: FfiMediaAction::PlayPause,
+            },
+        )
+        .unwrap();
+    assert!(res.ok);
+    let res = android
+        .send_control(
+            paired_desk_id.clone(),
+            ControlCommand::OpenUrl {
+                url: "https://github.com/LitrumCoder/Bridge".into(),
+            },
+        )
+        .unwrap();
+    assert!(res.ok);
+    let res = android
+        .send_control(paired_desk_id.clone(), ControlCommand::PingDevice)
+        .unwrap();
+    assert!(res.ok);
+
+    // Unsafe OpenUrl rejected before reaching desktop.
+    assert!(
+        android
+            .send_control(
+                paired_desk_id.clone(),
+                ControlCommand::OpenUrl {
+                    url: "javascript:alert(1)".into(),
+                },
+            )
+            .is_err()
+    );
+
+    let actions = desk_ctrl.actions();
+    assert!(actions.contains(&MockControlAction::SetVolume(82)));
+    assert!(actions.contains(&MockControlAction::SetMute(true)));
+    assert!(actions.contains(&MockControlAction::Media(MediaAction::PlayPause)));
+    assert!(actions.contains(&MockControlAction::OpenUrl(
+        "https://github.com/LitrumCoder/Bridge".into()
+    )));
+    assert!(actions.contains(&MockControlAction::Ping));
+
+    // 5. Desktop sends control commands TO Android -> listener receives AndroidControlEvent.
+    let r_vol = desk_rt
+        .block_on(
+            desk_control_handle.send_command(android_dev_id, WireControlCommand::SetVolume(55)),
+        )
+        .unwrap();
+    assert!(r_vol.ok);
+    let r_url = desk_rt
+        .block_on(desk_control_handle.send_command(
+            android_dev_id,
+            WireControlCommand::OpenUrl(bridge_protocol::BoundedString::truncating(
+                "https://example.org",
+            )),
+        ))
+        .unwrap();
+    assert!(r_url.ok);
+    let r_ping = desk_rt
+        .block_on(desk_control_handle.send_command(android_dev_id, WireControlCommand::PingDevice))
+        .unwrap();
+    assert!(r_ping.ok);
+
+    assert!(listener.wait_until(Duration::from_secs(5), |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                FfiNodeEvent::ControlCommand {
+                    command: AndroidControlEvent::SetVolume { percent: 55 }
+                }
+            )
+        }) && evs.iter().any(|e| {
+            matches!(
+                e,
+                FfiNodeEvent::ControlCommand {
+                    command: AndroidControlEvent::OpenUrl { url }
+                } if url == "https://example.org"
+            )
+        }) && evs.iter().any(|e| {
+            matches!(
+                e,
+                FfiNodeEvent::ControlCommand {
+                    command: AndroidControlEvent::Ping
+                }
+            )
+        })
+    }));
+
+    // 6. Wake-on-LAN sends magic packet for learned MAC without error.
+    android.wake_peer(paired_desk_id.clone()).unwrap();
+
+    android.shutdown();
+    desk_rt.block_on(desk_node.shutdown());
+}
+
+#[test]
+fn incoming_pairing_approval_with_sas_accept_and_decline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let events_a = Arc::new(RecordingListener::default());
+    let events_b = Arc::new(RecordingListener::default());
+
+    let node_a = BridgeNode::start(
+        FfiConfig {
+            name: "Phone-Initiator".into(),
+            data_dir: root.join("a-data").to_string_lossy().into_owned(),
+            incoming_dir: root.join("a-in").to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        events_a.clone(),
+    )
+    .unwrap();
+    let node_b = BridgeNode::start(
+        FfiConfig {
+            name: "Phone-Responder".into(),
+            data_dir: root.join("b-data").to_string_lossy().into_owned(),
+            incoming_dir: root.join("b-in").to_string_lossy().into_owned(),
+            port: 0,
+            hide_name: false,
+            confirm_incoming_files: false,
+            enable_mdns: false,
+        },
+        events_b.clone(),
+    )
+    .unwrap();
+
+    let _invite = node_b.open_pairing().unwrap();
+    let port_b = node_b
+        .status()
+        .listen_addr
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    let target = format!("127.0.0.1:{port_b}");
+
+    // First attempt: decline incoming pairing request.
+    let node_a_decline = node_a.clone();
+    let target_decline = target.clone();
+    let handle_decline = std::thread::spawn(move || node_a_decline.request_pairing(target_decline));
+
+    assert!(events_b.wait_until(Duration::from_secs(5), |evs| {
+        evs.iter()
+            .any(|e| matches!(e, FfiNodeEvent::IncomingPairingRequest { .. }))
+    }));
+    let pending = node_b.pending_pairing_requests();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].sas.len(), 8);
+    node_b
+        .decline_pairing(pending[0].device_id.clone())
+        .unwrap();
+    assert!(handle_decline.join().unwrap().is_err());
+
+    // Second attempt: accept incoming pairing request.
+    let node_a_accept = node_a.clone();
+    let handle_accept = std::thread::spawn(move || node_a_accept.request_pairing(target));
+
+    assert!(events_b.wait_until(Duration::from_secs(5), |_| {
+        !node_b.pending_pairing_requests().is_empty()
+    }));
+    let pending2 = node_b.pending_pairing_requests();
+    assert_eq!(pending2.len(), 1);
+    node_b
+        .accept_pairing(pending2[0].device_id.clone())
+        .unwrap();
+
+    let paired_id = handle_accept.join().unwrap().unwrap();
+    assert_eq!(paired_id, node_b.status().device_id);
+    assert!(node_b.pending_pairing_requests().is_empty());
+
+    node_a.shutdown();
+    node_b.shutdown();
 }

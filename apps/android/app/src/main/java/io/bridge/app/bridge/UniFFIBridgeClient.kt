@@ -3,19 +3,35 @@ package io.bridge.app.bridge
 import io.bridge.app.model.BridgeEvent
 import io.bridge.app.model.MouseButtonKind
 import io.bridge.app.model.QrPreview
+import io.bridge.app.model.UiAndroidControlEvent
+import io.bridge.app.model.UiControlCommand
+import io.bridge.app.model.UiControlResult
+import io.bridge.app.model.UiDiagnosticIssue
 import io.bridge.app.model.UiIncomingOffer
+import io.bridge.app.model.UiIncomingPairRequest
+import io.bridge.app.model.UiLicenseStatus
+import io.bridge.app.model.UiMediaAction
 import io.bridge.app.model.UiNearby
+import io.bridge.app.model.UiNetworkDiagnosis
 import io.bridge.app.model.UiPairingInvite
 import io.bridge.app.model.UiPeer
+import io.bridge.app.model.UiPeerTelemetry
 import io.bridge.app.model.UiProfile
 import io.bridge.app.model.UiStatus
 import io.bridge.app.model.UiTransfer
+import io.bridge.ffi.AndroidControlEvent
 import io.bridge.ffi.BridgeEventListener
 import io.bridge.ffi.BridgeNode
+import io.bridge.ffi.ControlCommand
 import io.bridge.ffi.FfiConfig
 import io.bridge.ffi.FfiException
+import io.bridge.ffi.FfiIncomingPairRequest
+import io.bridge.ffi.FfiMediaAction
 import io.bridge.ffi.FfiMouseButton
 import io.bridge.ffi.FfiNodeEvent
+import io.bridge.ffi.LicenseStatus
+import io.bridge.ffi.NetworkDiagnosis
+import io.bridge.ffi.PeerTelemetry
 import io.bridge.ffi.bridgeVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +55,8 @@ class UniFFIBridgeClient : BridgeClient {
                 is FfiNodeEvent.Paired -> BridgeEvent.Paired(event.deviceId, event.fingerprint)
                 is FfiNodeEvent.PairingFailed -> BridgeEvent.PairingFailed(event.reason)
                 is FfiNodeEvent.Unpaired -> BridgeEvent.Unpaired(event.deviceId)
+                is FfiNodeEvent.IncomingPairingRequest ->
+                    BridgeEvent.IncomingPairingRequest(event.request.toUi())
                 is FfiNodeEvent.IncomingTransfer -> BridgeEvent.IncomingTransfer(
                     UiIncomingOffer(
                         id = event.id,
@@ -51,6 +69,8 @@ class UniFFIBridgeClient : BridgeClient {
                 is FfiNodeEvent.TransferUpdated -> BridgeEvent.TransferUpdated(event.transfer.toUi())
                 is FfiNodeEvent.ClipboardText -> BridgeEvent.ClipboardText(event.text)
                 is FfiNodeEvent.ClipboardImage -> BridgeEvent.ClipboardImage(event.png)
+                is FfiNodeEvent.ControlCommand ->
+                    BridgeEvent.ControlCommand(event.command.toUi())
             }
             _events.tryEmit(mapped)
         }
@@ -81,7 +101,7 @@ class UniFFIBridgeClient : BridgeClient {
 
     override fun isStarted(): Boolean = node != null
 
-    override fun version(): String = runCatching { bridgeVersion() }.getOrDefault("0.1.0")
+    override fun version(): String = runCatching { bridgeVersion() }.getOrDefault("0.2.0")
 
     override fun parseQrUri(uri: String): QrPreview? {
         val preview = io.bridge.ffi.parseQrUri(uri) ?: return null
@@ -91,6 +111,14 @@ class UniFFIBridgeClient : BridgeClient {
             addrs = preview.addrs,
         )
     }
+
+    override fun isValidOpenUrl(url: String): Boolean =
+        runCatching { io.bridge.ffi.isValidOpenUrl(url) }.getOrElse {
+            val trimmed = url.trim()
+            (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
+                trimmed.length > 8 &&
+                !trimmed.any { it.isWhitespace() || it.isISOControl() }
+        }
 
     override fun status(): UiStatus {
         val current = node ?: return UiStatus()
@@ -119,6 +147,9 @@ class UniFFIBridgeClient : BridgeClient {
                 rttUs = p.rttUs?.toLong(),
                 lastSeen = p.lastSeen?.toLong(),
                 addrs = p.addrs,
+                appVersion = p.appVersion,
+                macAddrs = p.macAddrs,
+                telemetry = p.telemetry?.toUi(),
             )
         }
     }
@@ -154,6 +185,16 @@ class UniFFIBridgeClient : BridgeClient {
         }
     }
 
+    override fun pendingPairingRequests(): List<UiIncomingPairRequest> {
+        val current = node ?: return emptyList()
+        return current.pendingPairingRequests().map { it.toUi() }
+    }
+
+    override fun licenseStatus(): UiLicenseStatus {
+        val current = node ?: return UiLicenseStatus()
+        return current.licenseStatus().toUi()
+    }
+
     override suspend fun openPairing(): Result<UiPairingInvite> = withNode { current ->
         val invite = current.openPairing()
         UiPairingInvite(
@@ -177,6 +218,18 @@ class UniFFIBridgeClient : BridgeClient {
         it.pairUri(uri)
     }
 
+    override suspend fun requestPairing(target: String): Result<String> = withNode {
+        it.requestPairing(target)
+    }
+
+    override suspend fun acceptPairing(device: String): Result<String> = withNode {
+        it.acceptPairing(device)
+    }
+
+    override suspend fun declinePairing(device: String): Result<String> = withNode {
+        it.declinePairing(device)
+    }
+
     override suspend fun connectManual(deviceId: String, addr: String): Result<Unit> = withNode {
         it.connectManual(deviceId, addr)
     }
@@ -189,6 +242,50 @@ class UniFFIBridgeClient : BridgeClient {
         withNode {
             it.setPermissions(deviceId, granted.map { code -> code.toUShort() })
         }
+
+    override suspend fun sendControl(
+        deviceId: String,
+        command: UiControlCommand,
+    ): Result<UiControlResult> = withNode { current ->
+        val res = current.sendControl(deviceId, command.toFfi())
+        UiControlResult(ok = res.ok, message = res.message)
+    }
+
+    override suspend fun wakePeer(deviceId: String): Result<Unit> = withNode {
+        it.wakePeer(deviceId)
+    }
+
+    override fun updateLocalTelemetry(
+        batteryPercent: Int?,
+        batteryCharging: Boolean,
+        volume: Int?,
+        muted: Boolean,
+        screenLocked: Boolean?,
+        activeNetwork: String?,
+    ) {
+        runCatching {
+            node?.updateLocalTelemetry(
+                batteryPercent = batteryPercent?.coerceIn(0, 100)?.toUByte(),
+                batteryCharging = batteryCharging,
+                volume = volume?.coerceIn(0, 100)?.toUByte(),
+                muted = muted,
+                screenLocked = screenLocked,
+                activeNetwork = activeNetwork,
+            )
+        }
+    }
+
+    override suspend fun diagnoseNetwork(): Result<UiNetworkDiagnosis> = withNode { current ->
+        current.diagnoseNetwork().toUi()
+    }
+
+    override suspend fun activateLicense(key: String): Result<UiLicenseStatus> = withNode {
+        it.activateLicense(key).toUi()
+    }
+
+    override suspend fun clearLicense(): Result<UiLicenseStatus> = withNode {
+        it.clearLicense().toUi()
+    }
 
     override suspend fun setState(state: String): Result<Unit> = withNode {
         it.setState(state)
@@ -309,6 +406,105 @@ private fun io.bridge.ffi.FfiTransfer.toUi(): UiTransfer = UiTransfer(
     names = names,
     savedPaths = savedPaths,
 )
+
+private fun PeerTelemetry.toUi(): UiPeerTelemetry = UiPeerTelemetry(
+    batteryPercent = batteryPercent?.toInt(),
+    batteryCharging = batteryCharging,
+    volume = volume?.toInt(),
+    muted = muted,
+    screenLocked = screenLocked,
+    activeNetwork = activeNetwork,
+    appVersion = appVersion,
+    canVolume = canVolume,
+    canMedia = canMedia,
+    canLock = canLock,
+    canSleep = canSleep,
+    canDisplayOff = canDisplayOff,
+    canOpenUrl = canOpenUrl,
+    canPing = canPing,
+)
+
+private fun FfiIncomingPairRequest.toUi(): UiIncomingPairRequest = UiIncomingPairRequest(
+    deviceId = deviceId,
+    fingerprint = fingerprint,
+    sas = sas,
+    name = name,
+    platform = platform,
+    addr = addr,
+    receivedAt = receivedAt.toLong(),
+    expiresSecs = expiresSecs.toLong(),
+)
+
+private fun LicenseStatus.toUi(): UiLicenseStatus = UiLicenseStatus(
+    tier = tier,
+    active = active,
+    holder = holder,
+    licenseId = licenseId,
+    expiresAt = expiresAt?.toLong(),
+    trialDaysLeft = trialDaysLeft.toInt(),
+    maxDevices = maxDevices.toInt(),
+    fleetControlEnabled = fleetControlEnabled,
+    advancedMidiEnabled = advancedMidiEnabled,
+    expired = expired,
+)
+
+private fun NetworkDiagnosis.toUi(): UiNetworkDiagnosis = UiNetworkDiagnosis(
+    os = os,
+    selectedLanIp = selectedLanIp,
+    advertisedAddrs = advertisedAddrs,
+    vpnDefaultRoute = vpnDefaultRoute,
+    vpnAdapterNames = vpnAdapterNames,
+    mdnsActive = mdnsActive,
+    udpBeaconActive = udpBeaconActive,
+    udpBeaconPort = udpBeaconPort.toInt(),
+    quicPort = quicPort.toInt(),
+    issues = issues.map { i ->
+        UiDiagnosticIssue(
+            code = i.code,
+            severity = i.severity,
+            title = i.title,
+            detail = i.detail,
+            recommendation = i.recommendation,
+            autoFixable = i.autoFixable,
+        )
+    },
+)
+
+private fun AndroidControlEvent.toUi(): UiAndroidControlEvent = when (this) {
+    is AndroidControlEvent.SetVolume -> UiAndroidControlEvent.SetVolume(percent.toInt())
+    is AndroidControlEvent.SetMute -> UiAndroidControlEvent.SetMute(muted)
+    is AndroidControlEvent.Media -> UiAndroidControlEvent.Media(action.toUi())
+    is AndroidControlEvent.OpenUrl -> UiAndroidControlEvent.OpenUrl(url)
+    is AndroidControlEvent.Ping -> UiAndroidControlEvent.Ping
+    is AndroidControlEvent.LockScreen -> UiAndroidControlEvent.LockScreen
+}
+
+private fun FfiMediaAction.toUi(): UiMediaAction = when (this) {
+    FfiMediaAction.PLAY_PAUSE -> UiMediaAction.PlayPause
+    FfiMediaAction.NEXT -> UiMediaAction.Next
+    FfiMediaAction.PREV -> UiMediaAction.Prev
+    FfiMediaAction.STOP -> UiMediaAction.Stop
+}
+
+private fun UiMediaAction.toFfi(): FfiMediaAction = when (this) {
+    UiMediaAction.PlayPause -> FfiMediaAction.PLAY_PAUSE
+    UiMediaAction.Next -> FfiMediaAction.NEXT
+    UiMediaAction.Prev -> FfiMediaAction.PREV
+    UiMediaAction.Stop -> FfiMediaAction.STOP
+}
+
+private fun UiControlCommand.toFfi(): ControlCommand = when (this) {
+    is UiControlCommand.SetVolume -> ControlCommand.SetVolume(percent.coerceIn(0, 100).toUByte())
+    is UiControlCommand.SetMute -> ControlCommand.SetMute(muted)
+    is UiControlCommand.Media -> ControlCommand.Media(action.toFfi())
+    UiControlCommand.LockScreen -> ControlCommand.LockScreen
+    UiControlCommand.Sleep -> ControlCommand.Sleep
+    UiControlCommand.DisplayOff -> ControlCommand.DisplayOff
+    is UiControlCommand.OpenUrl -> ControlCommand.OpenUrl(url)
+    UiControlCommand.PingDevice -> ControlCommand.PingDevice
+    UiControlCommand.Pause -> ControlCommand.Pause
+    UiControlCommand.Resume -> ControlCommand.Resume
+}
 
 private fun MouseButtonKind.toFfi(): FfiMouseButton = when (this) {
     MouseButtonKind.Left -> FfiMouseButton.LEFT

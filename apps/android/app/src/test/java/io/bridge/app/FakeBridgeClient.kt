@@ -5,9 +5,16 @@ import io.bridge.app.model.BridgeEvent
 import io.bridge.app.model.MouseButtonKind
 import io.bridge.app.model.PermissionCodes
 import io.bridge.app.model.QrPreview
+import io.bridge.app.model.UiControlCommand
+import io.bridge.app.model.UiControlResult
+import io.bridge.app.model.UiDiagnosticIssue
+import io.bridge.app.model.UiIncomingPairRequest
+import io.bridge.app.model.UiLicenseStatus
 import io.bridge.app.model.UiNearby
+import io.bridge.app.model.UiNetworkDiagnosis
 import io.bridge.app.model.UiPairingInvite
 import io.bridge.app.model.UiPeer
+import io.bridge.app.model.UiPeerTelemetry
 import io.bridge.app.model.UiProfile
 import io.bridge.app.model.UiStatus
 import io.bridge.app.model.UiTransfer
@@ -39,25 +46,78 @@ class FakeBridgeClient : BridgeClient {
                 PermissionCodes.FILES,
                 PermissionCodes.CLIPBOARD,
                 PermissionCodes.MIDI,
+                PermissionCodes.CONTROL,
             ),
             rttUs = 1500L,
             lastSeen = null,
             addrs = listOf("192.168.1.10:47800"),
+            appVersion = "0.2.0",
+            macAddrs = listOf("aa:bb:cc:dd:ee:01"),
+            telemetry = UiPeerTelemetry(
+                batteryPercent = 85,
+                batteryCharging = true,
+                volume = 60,
+                muted = false,
+                screenLocked = false,
+                activeNetwork = "Studio-5G",
+                appVersion = "0.2.0",
+                canVolume = true,
+                canMedia = true,
+                canLock = true,
+                canSleep = true,
+                canDisplayOff = true,
+                canOpenUrl = true,
+                canPing = true,
+            ),
         ),
     )
     val nearbyList = mutableListOf<UiNearby>()
     val transferList = mutableListOf<UiTransfer>()
     val profileList = mutableListOf<UiProfile>()
+    val pendingPairList = mutableListOf<UiIncomingPairRequest>()
+    var currentLicense = UiLicenseStatus(
+        tier = "trial",
+        active = true,
+        trialDaysLeft = 14,
+        maxDevices = 0,
+        fleetControlEnabled = true,
+        advancedMidiEnabled = true,
+    )
+    var currentDiagnosis = UiNetworkDiagnosis(
+        os = "android",
+        selectedLanIp = "192.168.1.42",
+        advertisedAddrs = listOf("192.168.1.42:47800"),
+        vpnDefaultRoute = false,
+        vpnAdapterNames = emptyList(),
+        mdnsActive = true,
+        udpBeaconActive = true,
+        udpBeaconPort = 47801,
+        quicPort = 47800,
+        issues = listOf(
+            UiDiagnosticIssue(
+                code = "ok_info",
+                severity = "info",
+                title = "All good",
+                detail = "Both discovery layers active",
+                recommendation = "No action needed",
+                autoFixable = false,
+            ),
+        ),
+    )
 
     val acceptedIds = mutableListOf<String>()
     val declinedIds = mutableListOf<String>()
+    val acceptedPairIds = mutableListOf<String>()
+    val declinedPairIds = mutableListOf<String>()
+    val sentControls = mutableListOf<Pair<String, UiControlCommand>>()
+    val wokenPeers = mutableListOf<String>()
     val sentClipboard = mutableListOf<String>()
     val touchpadActions = mutableListOf<String>()
     var hideNameFlag = false
     var confirmIncomingFlag = false
 
     override fun isStarted(): Boolean = started
-    override fun version(): String = "0.1.0-test"
+    override fun version(): String = "0.2.0-test"
     override fun parseQrUri(uri: String): QrPreview? =
         if (uri.startsWith("bridge://pair?")) {
             QrPreview("cccccccc", "cccccccc", listOf("192.168.1.50:47800"))
@@ -65,11 +125,20 @@ class FakeBridgeClient : BridgeClient {
             null
         }
 
+    override fun isValidOpenUrl(url: String): Boolean {
+        val t = url.trim()
+        return (t.startsWith("https://") || t.startsWith("http://")) &&
+            t.length > 8 &&
+            !t.any { it.isWhitespace() || it.isISOControl() }
+    }
+
     override fun status(): UiStatus = currentStatus
     override fun devices(): List<UiPeer> = peerList.toList()
     override fun nearby(): List<UiNearby> = nearbyList.toList()
     override fun transfers(): List<UiTransfer> = transferList.toList()
     override fun profiles(): List<UiProfile> = profileList.toList()
+    override fun pendingPairingRequests(): List<UiIncomingPairRequest> = pendingPairList.toList()
+    override fun licenseStatus(): UiLicenseStatus = currentLicense
 
     override suspend fun openPairing(): Result<UiPairingInvite> = Result.success(
         UiPairingInvite(
@@ -84,6 +153,21 @@ class FakeBridgeClient : BridgeClient {
         Result.success("paired-$target")
 
     override suspend fun pairUri(uri: String): Result<String> = Result.success("paired-qr")
+    override suspend fun requestPairing(target: String): Result<String> =
+        Result.success("requested-$target")
+
+    override suspend fun acceptPairing(device: String): Result<String> {
+        acceptedPairIds += device
+        pendingPairList.removeAll { it.deviceId == device }
+        return Result.success(device)
+    }
+
+    override suspend fun declinePairing(device: String): Result<String> {
+        declinedPairIds += device
+        pendingPairList.removeAll { it.deviceId == device }
+        return Result.success(device)
+    }
+
     override suspend fun connectManual(deviceId: String, addr: String): Result<Unit> =
         Result.success(Unit)
 
@@ -98,6 +182,67 @@ class FakeBridgeClient : BridgeClient {
             peerList[idx] = peerList[idx].copy(granted = granted)
         }
         return Result.success(Unit)
+    }
+
+    override suspend fun sendControl(
+        deviceId: String,
+        command: UiControlCommand,
+    ): Result<UiControlResult> {
+        if (!currentLicense.fleetControlEnabled) {
+            return Result.failure(IllegalStateException("Fleet Control requires Bridge Pro"))
+        }
+        sentControls += deviceId to command
+        return Result.success(UiControlResult(ok = true, message = "ok"))
+    }
+
+    override suspend fun wakePeer(deviceId: String): Result<Unit> {
+        if (!currentLicense.fleetControlEnabled) {
+            return Result.failure(IllegalStateException("Wake-on-LAN requires Bridge Pro"))
+        }
+        wokenPeers += deviceId
+        return Result.success(Unit)
+    }
+
+    override fun updateLocalTelemetry(
+        batteryPercent: Int?,
+        batteryCharging: Boolean,
+        volume: Int?,
+        muted: Boolean,
+        screenLocked: Boolean?,
+        activeNetwork: String?,
+    ) {}
+
+    override suspend fun diagnoseNetwork(): Result<UiNetworkDiagnosis> =
+        Result.success(currentDiagnosis)
+
+    override suspend fun activateLicense(key: String): Result<UiLicenseStatus> {
+        if (!key.startsWith("BRIDGE-PRO-valid")) {
+            return Result.failure(IllegalStateException("invalid license signature"))
+        }
+        currentLicense = UiLicenseStatus(
+            tier = "pro",
+            active = true,
+            holder = "Studio Owner",
+            licenseId = "lic_test_001",
+            trialDaysLeft = 0,
+            maxDevices = 0,
+            fleetControlEnabled = true,
+            advancedMidiEnabled = true,
+            expired = false,
+        )
+        return Result.success(currentLicense)
+    }
+
+    override suspend fun clearLicense(): Result<UiLicenseStatus> {
+        currentLicense = UiLicenseStatus(
+            tier = "free",
+            active = false,
+            trialDaysLeft = 0,
+            maxDevices = 2,
+            fleetControlEnabled = false,
+            advancedMidiEnabled = false,
+        )
+        return Result.success(currentLicense)
     }
 
     override suspend fun setState(state: String): Result<Unit> {

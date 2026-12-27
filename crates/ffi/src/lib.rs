@@ -1,6 +1,7 @@
 //! UniFFI bindings of the Bridge node for Android (`bridge_ffi`).
 
 mod clipboard;
+mod control;
 mod touchpad;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -11,18 +12,25 @@ use std::sync::{Arc, Mutex};
 use bridge_core::state::{NetworkFingerprint, StateCommand};
 use bridge_core::{CoreEvent, PairingSecret};
 use bridge_daemon::{
-    LicenseStore, NodeBuilder, NodeEvent, NodeHandle, TrustStore, bind_transport,
-    parse_pairing_uri, profiles,
+    LicenseStore, NodeBuilder, NodeEvent, NodeHandle, TrustStore, bind_transport, network_doctor,
+    parse_pairing_uri, profiles, wol,
 };
-use bridge_discovery::{DiscoveryEvent, MdnsDiscovery};
+use bridge_discovery::{DiscoveryEvent, LanDiscovery, UDP_BEACON_PORT};
 use bridge_feature_clipboard::{ClipboardConfig, ClipboardFeature};
+use bridge_feature_control::{ControlConfig, ControlEvent, ControlFeature, ControlHandle};
 use bridge_feature_files::{
     Direction, FilesConfig, FilesEvent, FilesFeature, FilesHandle, TransferState, TransferStatus,
 };
-use bridge_ipc::LicenseStatusDto;
+use bridge_ipc::{
+    DiagnosticSeverity, IncomingPairRequest, LicenseStatusDto, PeerTelemetry as IpcPeerTelemetry,
+    PlatformCaps,
+};
 use bridge_protocol::control::DeviceState;
+use bridge_protocol::fleet::{
+    ControlCommand as WireControlCommand, StateRequest, validate_http_url,
+};
 use bridge_protocol::input::{HidUsage, MouseButton};
-use bridge_protocol::{DeviceId, FeatureId, PermissionId, Platform};
+use bridge_protocol::{BoundedString, DeviceId, FeatureId, PermissionId, Platform, Validate};
 use bridge_transport::{DeviceIdentity, ExpectedPeer};
 use ring::digest::{SHA256, digest};
 use tokio::runtime::Runtime;
@@ -32,6 +40,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::clipboard::AndroidClipboard;
+use crate::control::{AndroidDeviceController, map_media_from_ffi};
 use crate::touchpad::{TouchpadFeature, TouchpadHandle};
 
 uniffi::setup_scaffolding!();
@@ -61,18 +70,39 @@ pub struct FfiConfig {
     pub enable_mdns: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PeerTelemetry {
+    pub battery_percent: Option<u8>,
+    pub battery_charging: bool,
+    pub volume: Option<u8>,
+    pub muted: bool,
+    pub screen_locked: Option<bool>,
+    pub active_network: Option<String>,
+    pub app_version: String,
+    pub can_volume: bool,
+    pub can_media: bool,
+    pub can_lock: bool,
+    pub can_sleep: bool,
+    pub can_display_off: bool,
+    pub can_open_url: bool,
+    pub can_ping: bool,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiPeer {
     pub id: String,
     pub fingerprint: String,
     pub name: Option<String>,
     pub platform: String,
+    pub app_version: Option<String>,
     pub connected: bool,
     pub state: String,
     pub granted: Vec<u16>,
     pub rtt_us: Option<u64>,
     pub last_seen: Option<u64>,
     pub addrs: Vec<String>,
+    pub mac_addrs: Vec<String>,
+    pub telemetry: Option<PeerTelemetry>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -99,6 +129,18 @@ pub struct FfiStatus {
 pub struct FfiPairingInvite {
     pub code: String,
     pub qr_uri: String,
+    pub expires_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiIncomingPairRequest {
+    pub device_id: String,
+    pub fingerprint: String,
+    pub sas: String,
+    pub name: String,
+    pub platform: String,
+    pub addr: Option<String>,
+    pub received_at: u64,
     pub expires_secs: u64,
 }
 
@@ -131,7 +173,7 @@ pub struct FfiProfile {
     pub current: bool,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct LicenseStatus {
     pub tier: String,
     pub active: bool,
@@ -183,6 +225,68 @@ impl From<FfiMouseButton> for MouseButton {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiMediaAction {
+    PlayPause,
+    Next,
+    Prev,
+    Stop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ControlCommand {
+    SetVolume { percent: u8 },
+    SetMute { muted: bool },
+    Media { action: FfiMediaAction },
+    LockScreen,
+    Sleep,
+    DisplayOff,
+    OpenUrl { url: String },
+    PingDevice,
+    Pause,
+    Resume,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ControlResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidControlEvent {
+    SetVolume { percent: u8 },
+    SetMute { muted: bool },
+    Media { action: FfiMediaAction },
+    OpenUrl { url: String },
+    Ping,
+    LockScreen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DiagnosticIssue {
+    pub code: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub recommendation: String,
+    pub auto_fixable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct NetworkDiagnosis {
+    pub os: String,
+    pub selected_lan_ip: Option<String>,
+    pub advertised_addrs: Vec<String>,
+    pub vpn_default_route: bool,
+    pub vpn_adapter_names: Vec<String>,
+    pub mdns_active: bool,
+    pub udp_beacon_active: bool,
+    pub udp_beacon_port: u16,
+    pub quic_port: u16,
+    pub issues: Vec<DiagnosticIssue>,
+}
+
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum FfiNodeEvent {
     PeersChanged,
@@ -200,6 +304,9 @@ pub enum FfiNodeEvent {
     Unpaired {
         device_id: String,
     },
+    IncomingPairingRequest {
+        request: FfiIncomingPairRequest,
+    },
     IncomingTransfer {
         id: String,
         device_id: String,
@@ -215,6 +322,9 @@ pub enum FfiNodeEvent {
     },
     ClipboardImage {
         png: Vec<u8>,
+    },
+    ControlCommand {
+        command: AndroidControlEvent,
     },
 }
 
@@ -238,14 +348,22 @@ pub fn parse_qr_uri(uri: String) -> Option<FfiQrPreview> {
     })
 }
 
+#[uniffi::export]
+pub fn is_valid_open_url(url: String) -> bool {
+    validate_http_url(url.trim()).is_ok()
+}
+
 #[derive(uniffi::Object)]
 pub struct BridgeNode {
     rt: Runtime,
     node: NodeHandle,
     files: FilesHandle,
     touchpad: TouchpadHandle,
+    control: ControlHandle,
+    controller: Arc<AndroidDeviceController>,
     clipboard: Arc<AndroidClipboard>,
     device_name: Mutex<String>,
+    last_network_fp: Mutex<Option<NetworkFingerprint>>,
     stopped: AtomicBool,
 }
 
@@ -285,11 +403,13 @@ impl BridgeNode {
             Arc::new(move |ev| listener.on_event(ev))
         };
         let clipboard = Arc::new(AndroidClipboard::new(emit.clone()));
+        let controller = Arc::new(AndroidDeviceController::new(emit.clone()));
 
         let setup = rt.block_on(async {
             let listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), config.port);
             let transport = bind_transport(listen, identity, trust.clone())
                 .map_err(|e| FfiError::msg(format!("transport: {e}")))?;
+            let trust_ctrl = trust.clone();
             let mut builder = NodeBuilder::new(config.name.clone(), trust)
                 .license(license)
                 .platform(Platform::ANDROID)
@@ -297,9 +417,9 @@ impl BridgeNode {
                 .profiles(saved_profiles, Some(profiles_path));
 
             if config.enable_mdns {
-                match MdnsDiscovery::start(device_id) {
-                    Ok(mdns) => builder = builder.discovery(mdns),
-                    Err(e) => warn!("mDNS discovery disabled on Android node: {e}"),
+                match LanDiscovery::start(device_id) {
+                    Ok(lan) => builder = builder.discovery(lan),
+                    Err(e) => warn!("LAN discovery disabled on Android node: {e}"),
                 }
             }
 
@@ -352,12 +472,61 @@ impl BridgeNode {
                 .feature(touchpad_feature)
                 .map_err(|e| FfiError::msg(format!("touchpad feature: {e}")))?;
 
+            let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (mut control_feature, control_handle) = ControlFeature::new(
+                controller.clone(),
+                ControlConfig::default(),
+                builder.local_sender(FeatureId::CONTROL).into_post(),
+            );
+            control_feature = control_feature.on_event(Arc::new(move |ev| {
+                let _ = ctrl_tx.send(ev);
+            }));
+            builder = builder
+                .feature(control_feature)
+                .map_err(|e| FfiError::msg(format!("control feature: {e}")))?;
+
             let node = builder
                 .start(transport)
                 .map_err(|e| FfiError::msg(format!("start node: {e}")))?;
+
+            let node_ctrl = node.clone();
+            let emit_ctrl = emit.clone();
+            tokio::spawn(async move {
+                while let Some(ev) = ctrl_rx.recv().await {
+                    match ev {
+                        ControlEvent::TelemetryUpdated {
+                            peer,
+                            telemetry,
+                            updated_at_ms,
+                        } => {
+                            if !telemetry.lan_macs.is_empty() {
+                                trust_ctrl.note_lan_macs(&peer, &telemetry.lan_macs);
+                            }
+                            let dto = IpcPeerTelemetry::from_wire(&telemetry, updated_at_ms);
+                            node_ctrl.set_peer_telemetry(peer, Some(dto));
+                            emit_ctrl(FfiNodeEvent::PeersChanged);
+                        }
+                        ControlEvent::TelemetryCleared { peer } => {
+                            node_ctrl.set_peer_telemetry(peer, None);
+                            emit_ctrl(FfiNodeEvent::PeersChanged);
+                        }
+                        ControlEvent::Pinged { .. } => {
+                            // Delivered uniformly via AndroidDeviceController::ping().
+                        }
+                        ControlEvent::StateRequested { request, .. } => {
+                            let cmd = match request {
+                                StateRequest::Pause => StateCommand::Pause,
+                                StateRequest::Resume => StateCommand::Resume,
+                            };
+                            node_ctrl.set_state(cmd);
+                        }
+                    }
+                }
+            });
+
             let rx = node.subscribe();
             tokio::spawn(forward_node_events(rx, listener));
-            Ok::<_, FfiError>((node, files_handle, touchpad_handle))
+            Ok::<_, FfiError>((node, files_handle, touchpad_handle, control_handle))
         })?;
 
         Ok(Arc::new(Self {
@@ -365,8 +534,11 @@ impl BridgeNode {
             node: setup.0,
             files: setup.1,
             touchpad: setup.2,
+            control: setup.3,
+            controller,
             clipboard,
             device_name: Mutex::new(config.name),
+            last_network_fp: Mutex::new(None),
             stopped: AtomicBool::new(false),
         }))
     }
@@ -403,6 +575,9 @@ impl BridgeNode {
                     platform: live
                         .map(|p| platform_label(p.platform))
                         .unwrap_or_else(|| "unknown".to_owned()),
+                    app_version: live
+                        .map(|p| p.app_version.clone())
+                        .filter(|v| !v.is_empty()),
                     connected: live.is_some(),
                     state: live
                         .map(|p| state_label(p.state))
@@ -411,6 +586,10 @@ impl BridgeNode {
                     rtt_us: live.and_then(|p| p.rtt_us),
                     last_seen: t.last_seen,
                     addrs: t.addrs.into_iter().map(|a| a.to_string()).collect(),
+                    mac_addrs: t.mac_addrs,
+                    telemetry: live
+                        .and_then(|p| p.telemetry.as_ref())
+                        .map(map_peer_telemetry),
                 }
             })
             .collect()
@@ -425,7 +604,10 @@ impl BridgeNode {
                 id: d.id.to_base32(),
                 fingerprint: d.id.fingerprint(),
                 name: d.name,
-                addrs: d.addrs.into_iter().map(|a| a.to_string()).collect(),
+                addrs: bridge_discovery::sort_and_filter_peer_addrs(d.addrs)
+                    .into_iter()
+                    .map(|a| a.to_string())
+                    .collect(),
                 paired: trust.get(&d.id).is_some(),
                 state: format!("{:?}", d.state).to_lowercase(),
             })
@@ -451,10 +633,10 @@ impl BridgeNode {
     pub fn pair_code(&self, target: String, code: String) -> Result<String, FfiError> {
         let secret = PairingSecret::from_code(code.trim())
             .ok_or_else(|| FfiError::msg("pairing code must be 6 digits"))?;
-        let (addr, expect) = self.resolve_pair_target(&target)?;
+        let (addrs, expect) = self.resolve_pair_target(&target)?;
         let id = self
             .rt
-            .block_on(self.node.pair(addr, expect, secret))
+            .block_on(self.node.pair_addrs(&addrs, expect, secret))
             .map_err(|e| FfiError::msg(e.to_string()))?;
         Ok(id.to_base32())
     }
@@ -462,16 +644,51 @@ impl BridgeNode {
     pub fn pair_uri(&self, uri: String) -> Result<String, FfiError> {
         let parsed = parse_pairing_uri(&uri)
             .ok_or_else(|| FfiError::msg("invalid Bridge pairing QR URI"))?;
-        let addr = preferred_socket_addr(&parsed.addrs)
-            .ok_or_else(|| FfiError::msg("pairing QR URI contains no reachable address"))?;
+        if parsed.addrs.is_empty() {
+            return Err(FfiError::msg(
+                "pairing QR URI contains no reachable address",
+            ));
+        }
         let id = self
             .rt
-            .block_on(
-                self.node
-                    .pair(addr, ExpectedPeer::Device(parsed.device), parsed.secret),
-            )
+            .block_on(self.node.pair_addrs(
+                &parsed.addrs,
+                ExpectedPeer::Device(parsed.device),
+                parsed.secret,
+            ))
             .map_err(|e| FfiError::msg(e.to_string()))?;
         Ok(id.to_base32())
+    }
+
+    pub fn request_pairing(&self, target: String) -> Result<String, FfiError> {
+        let (addrs, expect) = self.resolve_pair_target(&target)?;
+        let id = self
+            .rt
+            .block_on(self.node.request_pairing(&addrs, expect))
+            .map_err(|e| FfiError::msg(e.to_string()))?;
+        Ok(id.to_base32())
+    }
+
+    pub fn pending_pairing_requests(&self) -> Vec<FfiIncomingPairRequest> {
+        self.node
+            .pending_pairing_requests()
+            .into_iter()
+            .map(map_pair_request)
+            .collect()
+    }
+
+    pub fn accept_pairing(&self, device: String) -> Result<String, FfiError> {
+        self.node
+            .accept_pairing(&device)
+            .map(|id| id.to_base32())
+            .map_err(FfiError::msg)
+    }
+
+    pub fn decline_pairing(&self, device: String) -> Result<String, FfiError> {
+        self.node
+            .decline_pairing(&device)
+            .map(|id| id.to_base32())
+            .map_err(FfiError::msg)
     }
 
     pub fn connect_manual(&self, device_id: String, addr: String) -> Result<(), FfiError> {
@@ -524,7 +741,19 @@ impl BridgeNode {
             out.copy_from_slice(d.as_ref());
             out
         });
+        let changed = {
+            let mut prev = self
+                .last_network_fp
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let c = *prev != fp;
+            *prev = fp;
+            c
+        };
         self.node.network_seen(fp);
+        if changed {
+            self.node.on_network_changed();
+        }
     }
 
     pub fn profiles(&self) -> Vec<FfiProfile> {
@@ -656,6 +885,116 @@ impl BridgeNode {
         Ok(())
     }
 
+    pub fn send_control(
+        &self,
+        device: String,
+        command: ControlCommand,
+    ) -> Result<ControlResult, FfiError> {
+        if !self.node.license().allows_fleet_control() {
+            return Err(FfiError::msg(
+                "Fleet Control requires Bridge Pro (activate a license in Settings)",
+            ));
+        }
+        let peer = resolve_peer(&self.node, &device)?;
+        let wire_cmd = map_control_command(command)?;
+        let res = self
+            .rt
+            .block_on(self.control.send_command(peer, wire_cmd))
+            .map_err(FfiError::msg)?;
+        Ok(ControlResult {
+            ok: res.ok,
+            message: res.message.as_str().to_owned(),
+        })
+    }
+
+    pub fn wake_peer(&self, device: String) -> Result<(), FfiError> {
+        if !self.node.license().allows_fleet_control() {
+            return Err(FfiError::msg(
+                "Wake-on-LAN requires Bridge Pro (activate a license in Settings)",
+            ));
+        }
+        let peer_id = resolve_peer(&self.node, &device)?;
+        let peer = self
+            .node
+            .trust()
+            .get(&peer_id)
+            .ok_or_else(|| FfiError::msg(format!("unknown paired device {device}")))?;
+        wol::wake_peer(&peer.mac_addrs, &peer.addrs)
+            .map(|_| ())
+            .map_err(FfiError::msg)
+    }
+
+    pub fn update_local_telemetry(
+        &self,
+        battery_percent: Option<u8>,
+        battery_charging: bool,
+        volume: Option<u8>,
+        muted: bool,
+        screen_locked: Option<bool>,
+        active_network: Option<String>,
+    ) {
+        self.controller.update_telemetry(
+            battery_percent,
+            battery_charging,
+            volume,
+            muted,
+            screen_locked,
+            active_network,
+        );
+        self.control.refresh_telemetry();
+    }
+
+    pub fn diagnose_network(&self) -> NetworkDiagnosis {
+        let disc = self.node.discovery_diagnostics();
+        let ctx = network_doctor::DoctorContext {
+            quic_port: self.node.listen_addr().port(),
+            advertised_addrs: self.node.advertised_addrs(),
+            mdns_active: disc.mdns_active,
+            udp_beacon_active: disc.udp_beacon_active,
+            udp_beacon_port: if disc.udp_beacon_port == 0 {
+                UDP_BEACON_PORT
+            } else {
+                disc.udp_beacon_port
+            },
+            caps: PlatformCaps {
+                os: "android".into(),
+                session: "android".into(),
+                input_capture: true,
+                input_inject: true,
+                clipboard: true,
+                ..PlatformCaps::default()
+            },
+        };
+        let diag = network_doctor::diagnose_network(&ctx);
+        NetworkDiagnosis {
+            os: diag.os,
+            selected_lan_ip: diag.selected_lan_ip,
+            advertised_addrs: diag.advertised_addrs,
+            vpn_default_route: diag.vpn_default_route,
+            vpn_adapter_names: diag.vpn_adapter_names,
+            mdns_active: diag.mdns_active,
+            udp_beacon_active: diag.udp_beacon_active,
+            udp_beacon_port: diag.udp_beacon_port,
+            quic_port: diag.quic_port,
+            issues: diag
+                .issues
+                .into_iter()
+                .map(|i| DiagnosticIssue {
+                    code: i.code,
+                    severity: match i.severity {
+                        DiagnosticSeverity::Info => "info".into(),
+                        DiagnosticSeverity::Warning => "warning".into(),
+                        DiagnosticSeverity::Error => "error".into(),
+                    },
+                    title: i.title,
+                    detail: i.detail,
+                    recommendation: i.recommendation,
+                    auto_fixable: i.auto_fixable,
+                })
+                .collect(),
+        }
+    }
+
     pub fn license_status(&self) -> LicenseStatus {
         self.node.license().status().into()
     }
@@ -681,10 +1020,13 @@ impl BridgeNode {
 }
 
 impl BridgeNode {
-    fn resolve_pair_target(&self, target: &str) -> Result<(SocketAddr, ExpectedPeer), FfiError> {
+    fn resolve_pair_target(
+        &self,
+        target: &str,
+    ) -> Result<(Vec<SocketAddr>, ExpectedPeer), FfiError> {
         let trimmed = target.trim();
         if let Ok(addr) = trimmed.parse::<SocketAddr>() {
-            return Ok((addr, ExpectedPeer::Any));
+            return Ok((vec![addr], ExpectedPeer::Any));
         }
         let needle = trimmed.to_lowercase();
         let matches: Vec<_> = self
@@ -699,9 +1041,11 @@ impl BridgeNode {
                 matches.len()
             )));
         };
-        let addr = preferred_socket_addr(&found.addrs)
-            .ok_or_else(|| FfiError::msg("nearby device announced no address"))?;
-        Ok((addr, ExpectedPeer::Device(found.id)))
+        let addrs = bridge_discovery::sort_and_filter_peer_addrs(found.addrs.clone());
+        if addrs.is_empty() {
+            return Err(FfiError::msg("nearby device announced no address"));
+        }
+        Ok((addrs, ExpectedPeer::Device(found.id)))
     }
 }
 
@@ -756,7 +1100,11 @@ async fn forward_node_events(
                 NodeEvent::StateChanged(state) => listener.on_event(FfiNodeEvent::StateChanged {
                     state: state_label(state),
                 }),
-                NodeEvent::IncomingPairingRequest(_) => {}
+                NodeEvent::IncomingPairingRequest(req) => {
+                    listener.on_event(FfiNodeEvent::IncomingPairingRequest {
+                        request: map_pair_request(req),
+                    });
+                }
             },
             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                 debug!(skipped, "ffi node event listener lagged");
@@ -766,13 +1114,58 @@ async fn forward_node_events(
     }
 }
 
-fn preferred_socket_addr(addrs: &[SocketAddr]) -> Option<SocketAddr> {
-    addrs
-        .iter()
-        .find(|a| a.is_ipv4() && !a.ip().is_loopback())
-        .or_else(|| addrs.iter().find(|a| a.is_ipv4()))
-        .or_else(|| addrs.first())
-        .copied()
+fn map_control_command(command: ControlCommand) -> Result<WireControlCommand, FfiError> {
+    let wire = match command {
+        ControlCommand::SetVolume { percent } => WireControlCommand::SetVolume(percent),
+        ControlCommand::SetMute { muted } => WireControlCommand::SetMute(muted),
+        ControlCommand::Media { action } => WireControlCommand::Media(map_media_from_ffi(action)),
+        ControlCommand::LockScreen => WireControlCommand::LockScreen,
+        ControlCommand::Sleep => WireControlCommand::Sleep,
+        ControlCommand::DisplayOff => WireControlCommand::DisplayOff,
+        ControlCommand::OpenUrl { url } => {
+            let trimmed = url.trim().to_owned();
+            let bounded = BoundedString::new(trimmed)
+                .ok_or_else(|| FfiError::msg("url exceeds maximum length"))?;
+            WireControlCommand::OpenUrl(bounded)
+        }
+        ControlCommand::PingDevice => WireControlCommand::PingDevice,
+        ControlCommand::Pause => WireControlCommand::RequestState(StateRequest::Pause),
+        ControlCommand::Resume => WireControlCommand::RequestState(StateRequest::Resume),
+    };
+    wire.validate().map_err(|e| FfiError::msg(e.to_string()))?;
+    Ok(wire)
+}
+
+fn map_peer_telemetry(t: &IpcPeerTelemetry) -> PeerTelemetry {
+    PeerTelemetry {
+        battery_percent: t.battery_percent,
+        battery_charging: t.battery_charging,
+        volume: t.volume,
+        muted: t.muted,
+        screen_locked: t.screen_locked,
+        active_network: t.active_network.clone(),
+        app_version: t.app_version.clone(),
+        can_volume: t.capabilities.volume,
+        can_media: t.capabilities.media,
+        can_lock: t.capabilities.lock_screen,
+        can_sleep: t.capabilities.sleep,
+        can_display_off: t.capabilities.display_off,
+        can_open_url: t.capabilities.open_url,
+        can_ping: t.capabilities.ping,
+    }
+}
+
+fn map_pair_request(req: IncomingPairRequest) -> FfiIncomingPairRequest {
+    FfiIncomingPairRequest {
+        device_id: req.device.to_base32(),
+        fingerprint: req.fingerprint,
+        sas: req.sas,
+        name: req.name,
+        platform: req.platform,
+        addr: req.addr,
+        received_at: req.received_at,
+        expires_secs: req.expires_secs,
+    }
 }
 
 fn resolve_peer(node: &NodeHandle, text: &str) -> Result<DeviceId, FfiError> {

@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
         BridgeService.start(this)
         requestNotificationPermissionIfNeeded()
 
+        val canInstall = GitHubUpdater.canInstallPackages(this)
         viewModel = ViewModelProvider(
             this,
             object : ViewModelProvider.Factory {
@@ -83,6 +84,9 @@ class MainActivity : ComponentActivity() {
                             autoSyncClipboardOnOpen = prefs.autoSyncClipboardOnOpen,
                             autoCheckUpdates = prefs.autoCheckUpdates,
                             downloadTreeUri = prefs.downloadTreeUri,
+                            themeMode = prefs.themeMode,
+                            skippedUpdateVersion = prefs.skippedUpdateVersion,
+                            canInstallPackages = canInstall,
                         ),
                     ) as T
             },
@@ -96,12 +100,12 @@ class MainActivity : ComponentActivity() {
 
         handleIntent(intent)
         if (prefs.autoCheckUpdates) {
-            runUpdateCheck(silentErrors = true)
+            runUpdateCheck(silentErrors = true, ignoreSkipped = false)
         }
 
         setContent {
-            BridgeTheme {
-                val appState by viewModel.state.collectAsState()
+            val appState by viewModel.state.collectAsState()
+            BridgeTheme(themeMode = appState.themeMode) {
                 BridgeApp(
                     state = appState,
                     pendingSharePaths = pendingSharePaths,
@@ -133,15 +137,31 @@ class MainActivity : ComponentActivity() {
                         prefs.deviceName = newName
                         viewModel.showNotice("Device name saved (takes effect on next service start)")
                     },
+                    onThemeModeChanged = { mode ->
+                        prefs.themeMode = mode
+                        viewModel.setThemeMode(mode)
+                    },
                     onAutoCheckUpdatesChanged = { enabled ->
                         prefs.autoCheckUpdates = enabled
                         viewModel.setAutoCheckUpdates(enabled)
                     },
-                    onCheckForUpdates = { runUpdateCheck(silentErrors = false) },
+                    onCheckForUpdates = { runUpdateCheck(silentErrors = false, ignoreSkipped = true) },
                     onInstallUpdate = { ready -> installReadyUpdate(ready) },
+                    onSkipUpdateVersion = { version ->
+                        prefs.skippedUpdateVersion = version
+                        viewModel.skipUpdateVersion(version)
+                    },
+                    onOpenInstallPermissionSettings = { openUnknownSourcesSettings() },
                     viewModel = viewModel,
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::viewModel.isInitialized) {
+            viewModel.setCanInstallPackages(GitHubUpdater.canInstallPackages(this))
         }
     }
 
@@ -172,17 +192,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun runUpdateCheck(silentErrors: Boolean) {
+    private fun runUpdateCheck(silentErrors: Boolean, ignoreSkipped: Boolean) {
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
                 GitHubUpdater.checkAndDownload(
                     context = applicationContext,
                     currentVersion = BuildConfig.VERSION_NAME,
                     silentErrors = silentErrors,
+                    skippedVersion = prefs.skippedUpdateVersion,
+                    ignoreSkipped = ignoreSkipped,
                 ) { status ->
                     runOnUiThread { viewModel.setUpdateStatus(status) }
                 }
             }
+        }
+    }
+
+    private fun openUnknownSourcesSettings() {
+        runCatching {
+            startActivity(GitHubUpdater.buildUnknownSourcesSettingsIntent(packageName))
+        }.onFailure { err ->
+            viewModel.showNotice(err.message ?: "Cannot open install settings")
         }
     }
 
@@ -194,6 +224,7 @@ class MainActivity : ComponentActivity() {
         }
         runCatching {
             val started = GitHubUpdater.launchApkInstall(this, apkFile, ready.sha256)
+            viewModel.setCanInstallPackages(GitHubUpdater.canInstallPackages(this))
             if (!started) {
                 viewModel.showNotice("Allow installing updates from Bridge, then tap Install again")
             }

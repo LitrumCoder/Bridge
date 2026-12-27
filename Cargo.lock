@@ -546,6 +546,7 @@ dependencies = [
  "bridge-daemon",
  "bridge-discovery",
  "bridge-feature-clipboard",
+ "bridge-feature-control",
  "bridge-feature-files",
  "bridge-feature-input",
  "bridge-ipc",

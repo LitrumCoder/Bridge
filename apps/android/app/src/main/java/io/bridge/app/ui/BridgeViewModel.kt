@@ -7,8 +7,9 @@ import io.bridge.app.model.BridgeEvent
 import io.bridge.app.model.MouseButtonKind
 import io.bridge.app.model.QrPreview
 import io.bridge.app.model.UiAppState
-import io.bridge.app.model.UiIncomingOffer
+import io.bridge.app.model.UiControlCommand
 import io.bridge.app.model.UiUpdateStatus
+import io.bridge.app.ui.theme.BridgeThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +22,9 @@ data class BridgeViewSettings(
     val autoSyncClipboardOnOpen: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val downloadTreeUri: String? = null,
+    val themeMode: BridgeThemeMode = BridgeThemeMode.DaySky,
+    val skippedUpdateVersion: String? = null,
+    val canInstallPackages: Boolean = true,
 )
 
 class BridgeViewModel(
@@ -37,6 +41,9 @@ class BridgeViewModel(
             autoSyncClipboardOnOpen = initialSettings.autoSyncClipboardOnOpen,
             autoCheckUpdates = initialSettings.autoCheckUpdates,
             downloadTreeUri = initialSettings.downloadTreeUri,
+            themeMode = initialSettings.themeMode,
+            skippedUpdateVersion = initialSettings.skippedUpdateVersion,
+            canInstallPackages = initialSettings.canInstallPackages,
         ),
     )
     val state: StateFlow<UiAppState> = _state.asStateFlow()
@@ -59,6 +66,8 @@ class BridgeViewModel(
         val nearby = client.nearby()
         val transfers = client.transfers()
         val profiles = client.profiles()
+        val pendingPairings = client.pendingPairingRequests()
+        val license = client.licenseStatus()
         _state.update { prev ->
             val targetId = prev.activeTouchpadTargetId
                 ?.takeIf { id -> peers.any { it.id == id } }
@@ -74,6 +83,8 @@ class BridgeViewModel(
                 nearby = nearby,
                 transfers = transfers,
                 profiles = profiles,
+                pendingPairingRequests = pendingPairings,
+                license = license,
                 pendingOffers = pending,
                 activeTouchpadTargetId = targetId,
             )
@@ -103,6 +114,15 @@ class BridgeViewModel(
                 refresh()
             }
 
+            is BridgeEvent.IncomingPairingRequest -> {
+                _state.update { prev ->
+                    val list = prev.pendingPairingRequests.filterNot {
+                        it.deviceId == ev.request.deviceId
+                    } + ev.request
+                    prev.copy(pendingPairingRequests = list)
+                }
+            }
+
             is BridgeEvent.IncomingTransfer -> {
                 _state.update { prev ->
                     val list = (prev.pendingOffers.filterNot { it.id == ev.offer.id } + ev.offer)
@@ -130,10 +150,14 @@ class BridgeViewModel(
             is BridgeEvent.ClipboardImage -> _state.update {
                 it.copy(notice = "Received image (${ev.png.size / 1024} KB)")
             }
+
+            is BridgeEvent.ControlCommand -> Unit
         }
     }
 
     fun parseQrUri(uri: String): QrPreview? = client.parseQrUri(uri)
+
+    fun isValidOpenUrl(url: String): Boolean = client.isValidOpenUrl(url)
 
     fun openPairing() {
         viewModelScope.launch {
@@ -183,6 +207,60 @@ class BridgeViewModel(
         }
     }
 
+    fun requestPairing(target: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            client.requestPairing(target)
+                .onSuccess {
+                    _state.update { it.copy(busy = false, notice = "Paired successfully") }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(busy = false, error = err.message ?: "Pairing request failed") }
+                }
+        }
+    }
+
+    fun acceptPairing(deviceId: String) {
+        viewModelScope.launch {
+            client.acceptPairing(deviceId)
+                .onSuccess {
+                    _state.update { prev ->
+                        prev.copy(
+                            pendingPairingRequests = prev.pendingPairingRequests.filterNot {
+                                it.deviceId == deviceId
+                            },
+                            notice = "Pairing approved",
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Cannot approve pairing") }
+                }
+        }
+    }
+
+    fun declinePairing(deviceId: String) {
+        viewModelScope.launch {
+            client.declinePairing(deviceId)
+                .onSuccess {
+                    _state.update { prev ->
+                        prev.copy(
+                            pendingPairingRequests = prev.pendingPairingRequests.filterNot {
+                                it.deviceId == deviceId
+                            },
+                            notice = "Pairing declined",
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Cannot decline pairing") }
+                }
+        }
+    }
+
     fun connectManual(deviceId: String, addr: String) {
         viewModelScope.launch {
             client.connectManual(deviceId, addr)
@@ -220,6 +298,104 @@ class BridgeViewModel(
                     _state.update { it.copy(error = err.message ?: "Permission update failed") }
                 }
         }
+    }
+
+    fun sendControl(deviceId: String, command: UiControlCommand) {
+        viewModelScope.launch {
+            client.sendControl(deviceId, command)
+                .onSuccess { res ->
+                    if (res.ok) {
+                        val msg = when (command) {
+                            UiControlCommand.PingDevice -> "Ping acknowledged (${res.message})"
+                            UiControlCommand.LockScreen -> "Screen locked"
+                            UiControlCommand.Sleep -> "Sleep command sent"
+                            UiControlCommand.DisplayOff -> "Display turned off"
+                            is UiControlCommand.OpenUrl -> "Opened URL on remote device"
+                            else -> null
+                        }
+                        if (msg != null) {
+                            _state.update { it.copy(notice = msg) }
+                        }
+                        refresh()
+                    } else {
+                        _state.update { it.copy(error = res.message.ifBlank { "Command failed" }) }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Control command failed") }
+                }
+        }
+    }
+
+    fun wakePeer(deviceId: String) {
+        viewModelScope.launch {
+            client.wakePeer(deviceId)
+                .onSuccess {
+                    _state.update { it.copy(notice = "Wake-on-LAN packet sent") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Wake-on-LAN failed") }
+                }
+        }
+    }
+
+    fun diagnoseNetwork() {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            client.diagnoseNetwork()
+                .onSuccess { diag ->
+                    _state.update { it.copy(busy = false, networkDiagnosis = diag) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(busy = false, error = err.message ?: "Network check failed") }
+                }
+        }
+    }
+
+    fun activateLicense(key: String) {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            client.activateLicense(trimmed)
+                .onSuccess { status ->
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            license = status,
+                            notice = "License activated (${status.tier.uppercase()})",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(busy = false, error = err.message ?: "Invalid license key")
+                    }
+                }
+        }
+    }
+
+    fun clearLicense() {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null) }
+            client.clearLicense()
+                .onSuccess { status ->
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            license = status,
+                            notice = "License key cleared",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(busy = false, error = err.message) }
+                }
+        }
+    }
+
+    fun setThemeMode(mode: BridgeThemeMode) {
+        _state.update { it.copy(themeMode = mode) }
     }
 
     fun setStateCommand(command: String) {
@@ -378,6 +554,10 @@ class BridgeViewModel(
         _state.update { it.copy(autoCheckUpdates = enabled) }
     }
 
+    fun setCanInstallPackages(allowed: Boolean) {
+        _state.update { it.copy(canInstallPackages = allowed) }
+    }
+
     fun setUpdateStatus(status: UiUpdateStatus) {
         _state.update { prev ->
             val dismissed = if (status is UiUpdateStatus.Checking) null else prev.dismissedUpdateVersion
@@ -389,6 +569,17 @@ class BridgeViewModel(
         _state.update { prev ->
             val ready = prev.updateStatus as? UiUpdateStatus.Ready ?: return@update prev
             prev.copy(dismissedUpdateVersion = ready.version)
+        }
+    }
+
+    fun skipUpdateVersion(version: String) {
+        _state.update { prev ->
+            prev.copy(
+                skippedUpdateVersion = version,
+                dismissedUpdateVersion = version,
+                updateStatus = UiUpdateStatus.Skipped(version),
+                notice = "Skipped update v$version",
+            )
         }
     }
 

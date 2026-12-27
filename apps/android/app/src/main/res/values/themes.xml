@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Bridge" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Bridge" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#E9F8FF</item>
+        <item name="android:statusBarColor">#8EE0FF</item>
+        <item name="android:navigationBarColor">#8EE0FF</item>
+    </style>
 
     <style name="Theme.Bridge.Translucent" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
