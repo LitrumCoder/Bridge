@@ -1552,13 +1552,32 @@ async fn dial_loop(node: NodeHandle, addrs: Vec<SocketAddr>, peer: DeviceId) {
         }
         limit_warned = false;
         let started = Instant::now();
-        let result = happy_eyeballs_connect(
-            &node.inner.transport,
-            &addrs,
-            ExpectedPeer::Device(peer),
-            bridge_core::ConnectionKind::Interactive,
-        )
-        .await;
+        // If the peer connects to us while an earlier dial attempt is still in flight
+        // (e.g. retrying QUIC Initial packets after a transient outage), abort the
+        // redundant dial immediately instead of replacing a live, healthy session.
+        let result = tokio::select! {
+            res = happy_eyeballs_connect(
+                &node.inner.transport,
+                &addrs,
+                ExpectedPeer::Device(peer),
+                bridge_core::ConnectionKind::Interactive,
+            ) => res,
+            changed = connected.wait_for(|set| set.contains(&peer)) => {
+                if changed.is_ok() {
+                    debug!(%peer, "cancelling in-flight dial: peer already connected");
+                    backoff = Duration::from_millis(250);
+                    continue;
+                }
+                return;
+            }
+        };
+        if node.is_connected(&peer) {
+            if let Ok((_, conn)) = result {
+                conn.close(CloseCode::NORMAL, "already connected");
+            }
+            backoff = Duration::from_millis(250);
+            continue;
+        }
         let (last_addr, stop) = match result {
             Ok((addr, conn)) => match node.attach(conn, Role::Initiator, None).await {
                 Ok((_, closed)) => match closed.await {

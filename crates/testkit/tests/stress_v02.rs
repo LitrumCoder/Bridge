@@ -618,14 +618,26 @@ async fn three_node_concurrent_stress_loss_disconnect_and_recovery() {
         .await
         .expect("start file transfer");
 
-    // Ensure B's Permissions frame on the ordered Control stream has been processed by A
-    // before crossing A's right edge toward B.
-    let ping_ready = a
-        .control
-        .send_command(b.node.id, ControlCommand::PingDevice)
-        .await
-        .expect("post-reconnect ping A -> B");
-    assert!(ping_ready.ok, "post-reconnect ping A -> B ok");
+    // Ensure B's and C's Permissions frames on the ordered Control streams have been
+    // processed by A (and any simultaneous-dial tie-break has settled) before crossing
+    // A's right edge and starting post-recovery MIDI/Fleet streams.
+    for (label, target) in [("B", b.node.id), ("C", c.node.id)] {
+        let ready = tokio::time::timeout(WAIT, async {
+            loop {
+                if let Ok(res) = a
+                    .control
+                    .send_command(target, ControlCommand::PingDevice)
+                    .await
+                    && res.ok
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        assert!(ready.is_ok(), "post-reconnect ping A -> {label} ok");
+    }
 
     cross_a_to_b(&a.mock, &b.mock).await;
 
@@ -822,14 +834,26 @@ async fn three_node_concurrent_stress_loss_disconnect_and_recovery() {
     // Phase 3: Post-recovery concurrent workloads while BLAKE3-resumed transfer
     //          completes.
     // -------------------------------------------------------------------------
-    // Ensure B's Permissions frame on the ordered Control stream has been processed by A
-    // before crossing A's right edge toward B.
-    let ping_ready = a
-        .control
-        .send_command(b.node.id, ControlCommand::PingDevice)
-        .await
-        .expect("post-reconnect ping A -> B");
-    assert!(ping_ready.ok, "post-reconnect ping A -> B ok");
+    // Ensure B's and C's Permissions frames on the ordered Control streams have been
+    // processed by A (and any simultaneous-dial tie-break has settled) before crossing
+    // A's right edge and starting post-recovery MIDI/Fleet streams.
+    for (label, target) in [("B", b.node.id), ("C", c.node.id)] {
+        let ready = tokio::time::timeout(WAIT, async {
+            loop {
+                if let Ok(res) = a
+                    .control
+                    .send_command(target, ControlCommand::PingDevice)
+                    .await
+                    && res.ok
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        assert!(ready.is_ok(), "post-reconnect ping A -> {label} ok");
+    }
 
     cross_a_to_b(&a.mock, &b.mock).await;
 
@@ -848,13 +872,17 @@ async fn three_node_concurrent_stress_loss_disconnect_and_recovery() {
         b.midi
             .wait_written(&midi_port, midi_b_before_p3 + phase3_midi_sent, WAIT)
             .await,
-        "all post-recovery MIDI events arrived on B"
+        "all post-recovery MIDI events arrived on B (got {}, expected >= {})",
+        b.midi.written(&midi_port).len(),
+        midi_b_before_p3 + phase3_midi_sent,
     );
     assert!(
         c.midi
             .wait_written(&midi_port, midi_c_before_p3 + phase3_midi_sent, WAIT)
             .await,
-        "all post-recovery MIDI events arrived on C"
+        "all post-recovery MIDI events arrived on C (got {}, expected >= {})",
+        c.midi.written(&midi_port).len(),
+        midi_c_before_p3 + phase3_midi_sent,
     );
     assert!(
         midi_is_silent(&b.midi, &midi_port),
