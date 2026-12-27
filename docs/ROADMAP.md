@@ -1,87 +1,84 @@
 # Bridge — дорожная карта
 
-## Этап 1: вехи
+## Этап 1 (`v0.1.0`): фундамент — завершено
 
-Каждая веха = код + тесты + зелёный CI + коммит. Веха не закрывается, пока её пункты в
-[MANUAL_TESTS.md](MANUAL_TESTS.md) не описаны (выполнить их может только владелец на реальных устройствах).
+Каждая веха этапа 1 закрыта кодом, автотестами, зелёным CI и описанием ручной приёмки в [MANUAL_TESTS.md](MANUAL_TESTS.md).
 
-| # | Веха | Содержание | Готово, когда |
+| # | Веха | Содержание | Статус |
 |---|---|---|---|
-| 0 | **Каркас и CI** | Workspace со всеми crates (трейты, пустые реализации с явными `TODO`), `deny.toml`, `rustfmt.toml`, `clippy.toml`, `xtask` (проверка направлений зависимостей, сравнение бенчмарков с целями), GitHub Actions: матрица Win/macOS/Linux, fmt, clippy `-D warnings`, deny, тесты, покрытие (порог включается с вехи 1) | CI зелёный на трёх ОС; `cargo deny` проходит с утверждёнными исключениями |
-| 1 | **Протокол** | `Envelope`, кадрирование, `Bounded*`-типы, сообщения ядра (Hello/Reject/State/Permissions/Layout/ClockSync), версии и согласование фич, коды закрытия; golden-файлы; proptest round-trip; fuzz-цели | покрытие `protocol` ≥ 85%, fuzz-smoke без паник |
-| 2 | **Ядро и транспорт** | `Core` (сессии, рукопожатие, маршрутизация), `FeatureRegistry`, `FeatureCx`, `ChannelScheduler`, синхронизация часов; `Transport`/`Connection`, QUIC (quinn + rustls/ring), верификаторы с закреплением отпечатков, interactive/bulk ALPN; `testkit::netsim` (виртуальный UDP-сокет для настоящего QUIC — заменил запланированный `mem`-транспорт: тесты идут на реальном стеке); `bridge_node`, IPC, `bridged`, `bridge status/devices/connect/shutdown` | 2–3 узла рукопожатие на loopback; тест «несовместимая версия»; netsim-разрывы → переподключение |
-| 3 | **Обнаружение и сопряжение** | mDNS, ручной IP, ключи и сертификаты, SPAKE2 по коду, QR, хранилище доверия, права, отзыв, `bridge pair` | тесты: сопряжение, неверный код, MITM-прокси, отказ неспаренному, отзыв |
-| 4a | **Ввод: логика** | Геометрия, `InputRouter`, `KeyTracker`, хоткеи, замена модификаторов, синхронизация раскладки, «встряхни мышь»; фича `input` на mock-платформе | proptest геометрии и залипаний; интеграционный переход туда-обратно; netsim без залипаний; бенчмарк задержки ввода |
-| 4b | **Ввод: Windows и X11** | LL-хуки + `SendInput`; XI2 + XFixes-барьеры + XTest; `ScreenInfo`; оверлеи краёв | Xvfb-тесты в CI; Windows-тесты инъекции на раннере; ручная проверка Win↔Linux |
-| 4c | **Ввод: macOS и Wayland** | CGEventTap + CGEventPost, онбординг Accessibility; порталы + reis, запасной режим по хоткею | сборка и юнит-тесты в CI; ручная проверка (у разработчика нет Mac — проверяет владелец) |
-| 5 | **Буфер обмена** | Нативные реализации Win/macOS/X11/Wayland, отложенная выдача, лимиты, фильтр паролей | интеграционный тест буфера; платформенные тесты Win/X11/macOS |
-| 6a | **Файлы: движок** | Передача, докачка, BLAKE3, валидатор путей, конфликты, отмена, mtime, LEDBAT-контроллер bulk, `bridge send` | тесты из п.6 ТЗ; netsim: докачка, p99 ввода при 2 ГБ |
-| 6b | **Файлы: перетаскивание** | Сначала spike `DoDragDrop` под `SendInput`; затем Windows OLE, macOS file promises, X11 XDND, Wayland — сохранение в папку | интеграционный drag на mock; ручная проверка «в окно DAW» |
-| 7 | **MIDI** | Spike Windows MIDI Services; jitter-буфер, трекер нот, виртуальные порты macOS/ALSA/WMS/loopMIDI-режим | netsim: порядок и полнота; бенчмарк задержки/джиттера; ручная проверка с DAW |
-| 8 | **Состояния и «Отключиться»** | Pause/Leave/Rejoin, схлопывание раскладки, `NetworkMonitor`, профили сетей, автовыход/автовозврат | интеграционные Pause/Leave/возврат на 3 узлах |
-| 9 | **Десктоп-UI** | Tauri + Svelte: трей, все разделы, редактор раскладки, темы, ru/en | Vitest, Playwright (mock IPC), tauri-driver e2e |
-| 10 | **Android** | Compose, Foreground Service, мост к Rust, QR, «Поделиться», приём в папку, буфер, тачпад | JUnit, Compose UI-тесты, тест моста в CI; ручная проверка на телефоне |
-| 11 | **Выпуск этапа** | README (установка, сборка, запуск на двух устройствах), MANUAL_TESTS, LIMITATIONS, итоговые пороги бенчмарков | критерии готовности этапа из ТЗ |
+| 0 | **Каркас и CI** | Workspace, `deny.toml`, `rustfmt.toml`, `clippy.toml`, `xtask`, CI-матрица Win/macOS/Linux | готово (`465382e`) |
+| 1 | **Протокол** | `Envelope`, кадрирование, `Bounded*`-типы, сообщения ядра, golden-файлы, proptest, fuzz-цели | готово (`4b66be2`) |
+| 2 | **Ядро и транспорт** | `Core`, `FeatureRegistry`, `ChannelScheduler`, синхронизация часов, QUIC (quinn + rustls/ring) с закреплением SPKI, `testkit::netsim`, IPC, `bridged`, `bridge` | готово (`6b40d16`) |
+| 3 | **Обнаружение и сопряжение** | mDNS, ручной IP, SPAKE2 по 6-значному коду, QR, хранилище доверия, права, отзыв | готово (`840e500`) |
+| 4a | **Ввод: логика** | Геометрия, `InputRouter`, `KeyTracker`, хоткеи, замена модификаторов, раскладка, «встряхни мышь» | готово (`5337dae`) |
+| 4b | **Ввод: Windows и X11** | LL-хуки + `SendInput`; XI2 + XFixes-барьеры + XTest; `ScreenInfo` (EDID), нативные тесты | готово |
+| 4c | **Ввод: macOS и Wayland** | `CGEventTap`/`CGEventPost`, онбординг Accessibility; Wayland InputCapture/RemoteDesktop + EIS, `Deactivated`, запасной режим | готово (`dd1f67a`) |
+| 5 | **Буфер обмена** | Нативные Win (`CF_HDROP`), X11 (`CLIPBOARD`/XFixes/INCR), macOS (`NSPasteboard`) и чистый Wayland (`ext-data-control-v1`/`zwlr-data-control-v1`), ленивая выдача, фильтр паролей | готово (`bebfe44`+) |
+| 6a | **Файлы: движок** | Докачка `.bridgepart` + sidecar, BLAKE3, валидатор путей, конфликты, mtime, bulk LEDBAT, персистентные исходящие передачи | готово (`aa1ce8c`+) |
+| 6b | **Файлы: перетаскивание** | Windows OLE (`CF_HDROP` ≤ 2 ГБ и виртуальные `IStream`), macOS `NSFilePromiseProvider`, X11 XDND, Wayland fallback | готово (`df00f89`+) |
+| 7 | **MIDI** | Протокол MIDI, трекер нот, адаптивный jitter-буфер, Windows WinMM/loopMIDI, Linux ALSA (`dlopen`), macOS CoreMIDI (`midir`) | готово (`02cd07f`+) |
+| 8 | **Состояния и профили сетей** | `DeviceStateMachine` (Pause/Resume/Leave/Rejoin), `NetworkMonitor` (Win/Linux/macOS), `profiles.toml`, автовыход и автовозврат | готово (`e5de7e2`+) |
+| 9 | **Десктоп-UI** | Tauri 2 + Svelte 5 (трей, автозапуск, редактор раскладки в мм, оверлеи, журнал, NSIS-хуки брандмауэра, Vitest/Playwright/tauri-driver) | готово (`08d8b42`+) |
+| 10 | **Android** | Kotlin + Compose, `crates/ffi` (UniFFI 0.32.2), Foreground Service, QR, Share/SAF, быстрая плитка буфера, тачпад, клавиатура | готово (`5e4ff1d`+) |
+| 11 | **Выпуск этапа 1** | Документация, релизный контур GitHub Actions, `THIRD_PARTY_NOTICES.md`, `xtask bench-check`, базовый автообновлятор | готово (`7898ce6`+) |
 
-## Точки расширения под будущее
+---
 
-| Будущая функция | Точка расширения на этапе 1 |
-|---|---|
-| Bluetooth LE, Wi-Fi Direct, кабель, relay | `Transport` + `TransportCaps`; модули `transport/{ble,wifi_direct,cable,relay}.rs` с `TODO`; `Discovery` отделён от транспорта |
-| Автовыбор канала и бесшовное переключение | `ChannelScheduler` (класс канала → транспорт), `PeerSession` отделён от соединения, `session_id` и `resume` в `ClientHello` |
-| Звук между устройствами, «звук за курсором» | Класс канала `RealtimeMedia` (datagrams с FeatureId), событие «курсор перешёл на устройство» уже публикуется фичам |
-| Автопереключение Bluetooth-наушников | То же событие + трейт платформы (новый) |
-| Wake-on-LAN | MAC-адреса интерфейсов пира сохраняются в хранилище доверия с этапа 1 |
-| Телефон как второй экран | Экран без физического устройства в `ScreenInfo` (виртуальный экран), геометрия уже не привязана к ОС |
-| Проброс периферии, уведомления и звонки, история буфера, Ableton Link, Stream Deck, проброс портов, GPU, автоматизация | Новые фичи за трейтом `Feature`, свои `FeatureId` и `PermissionId` |
-| Плагины и API | Диапазон `FeatureId ≥ 32768`, IPC-API демона версионирован |
-| Гостевой режим по QR | Права — открытый набор, в записи доверия есть срок действия (`expires_at`) |
-| Веб-клиент WebRTC | Ещё одна реализация `Transport` |
-| Курсор на Android через Accessibility | `InputInjector` для Android (сейчас отсутствует — явно) |
-| Синхронизация папок, поиск по устройствам | Движок файлов с докачкой и хешами — основа |
-| Команды на естественном языке | IPC-API демона |
+## Этап 2 (`v0.2.0`): коммерческий релиз Ultra-Max — завершено
 
-## Статус вех
+| Трек | Содержание | Статус |
+|---|---|---|
+| **Zero-Friction LAN & Network Doctor** | Двухуровневое обнаружение mDNS + UDP LAN Beacon (`47801`), мгновенный ре-анонс при смене сети, VPN-safe классификация интерфейсов (`xray`, `sing-box`, `wireguard`, `tailscale`, WSL/Docker), Happy Eyeballs перебор адресов, автообновление DHCP IP, входящее подтверждение сопряжения по 8-символьному SAS (`--confirm`/`--pending`/`--accept`/`--decline`), «Доктор сети» (`bridge diagnose`), 1-клик UAC авто-починка Windows (`Private` + Firewall `47800`/`47801`/`bridged.exe`), аудит `CREATE_NO_WINDOW`, консолидация CI на macOS | готово |
+| **Fleet Control, WoL & Clipboard History** | `FeatureId::CONTROL` и `PermissionId::CONTROL`, протокол `crates/protocol/src/fleet.rs` (golden + proptest), `crates/features/control`, нативные контроллеры Windows (WASAPI/Win32), macOS (`osascript`/`pmset`/`NSEvent`), Linux (`wpctl`/`pactl`/`playerctl`/`loginctl`/`systemctl`/`xset`/`xdg-open`) и Android (`AudioManager`/`KeyEvent`/`Intent`), Wake-on-LAN (`wol.rs`, автосохранение LAN MAC в `trust.toml`), opt-in история буфера обмена (20 текстовых записей в RAM, строго без паролей) | готово |
+| **Sky, Honey & Ink UI (Desktop + Android)** | Фирменный визуальный язык **Day Sky** (светлая) / **Dusk Hive** (тёмная), оригинальные авторские SVG/VectorDrawable иконки, комикс-подсказки и оверлеи, мастер первого подключения, Пульт управления Fleet Control, «Доктор сети» в интерфейсе, экран лицензии и карточка обновлений, обновлённые иконки приложений | готово |
+| **Офлайн Ed25519-лицензирование и вебхук** | Крейт `crates/license` (`BRIDGE-PRO-...`, проверка через `ring` без сети), 14-дневный Pro Trial, честный Free (до 2 одновременных устройств + вся база), `bridge license status/activate/clear`, утилиты `cargo xtask license-keygen / sign-license / verify-license`, zero-dependency вебхук-сервер `services/license-webhook/` (Cloudflare Workers + Node 22+, Lemon Squeezy / Gumroad / Paddle / YooKassa / Boosty) | готово |
+| **Улучшенный автообновлятор** | HTTP `Range` (`206 Partial Content`) докачка с откатом `200`/`416`, `ETag`/`304 Not Modified`, скорость и ETA, каналы `Stable`/`Beta`, `skip_version`, опциональная Ed25519-подпись манифеста `update.json.sig`, тихое обновление NSIS на Windows, атомарный `.bak`-откат `AppImage`, сверка сертификата подписи APK и проверка `canRequestPackageInstalls()` на Android, CLI `bridge update` | готово |
+| **Дистрибуция, лендинг и запуск** | Статический лендинг `site/` (RU/EN, Day Sky/Dusk Hive, GitHub Pages, `privacy.html`/`terms.html`), пакеты `packaging/` (Winget, Scoop, MSIX, Homebrew Cask, AppStream/Flathub, AUR), маркетинговый пакет `marketing/` и `docs/LAUNCH_CHECKLIST.md` | готово |
 
-| Веха | Статус |
-|---|---|
-| 0 | готово, коммит `465382e` |
-| 1 | готово, коммит `4b66be2` |
-| 2 | готово, коммит `6b40d16` |
-| 3 | готово, коммит `840e500` |
-| 4a | готово, коммит `5337dae` |
-| 4b | готово (см. git log): Windows (LL-хуки, `SendInput`, мониторы с DPI, раскладка, lock-клавиши), X11 (XInput2 raw, grab, XTest, RandR), таблицы HID ↔ set 1 / evdev, `bridged` включает ввод сам; нативные тесты: Windows (`BRIDGE_PLATFORM_TESTS=1`), X11 под Xvfb/WSLg. Оверлеи (подсветка края, локатор) перенесены в веху 9 — их рисует UI-процесс |
-| 4c | готово, коммит `dd1f67a`: macOS (`CGEventTap` с подавлением, `CGEventPost` в HID-tap, `CGDisplay*`, онбординг Accessibility; проверено `cargo clippy --target aarch64-apple-darwin`, на Mac не запускалось), Wayland (барьеры InputCapture + EIS receiver, RemoteDesktop + EIS sender, restore token; на композиторе не проверено), выбор бэкенда по `XDG_SESSION_TYPE` |
-| 5 | готово, коммит `bebfe44` (+ Wayland и `FILES` позже): протокол буфера, фича с ленивой выдачей, `ClipFormat::FILES`, mock + интеграционные тесты, Windows (`CF_HDROP`, исключение из журнала Win+V), X11 (`CLIPBOARD`/`text/uri-list`, XFixes, INCR), macOS (`NSPasteboard` в `macOS-final`) и Wayland (`ext-data-control-v1`/`zwlr-data-control-v1`) |
-| 6a | готово, коммит `aa1ce8c`: протокол файлов с валидацией путей, движок (ведёт приёмник, до 4 файлов параллельно, докачка по `.bridgepart` + sidecar, BLAKE3, `Restart` при изменении источника, отмена, mtime, конфликты `имя (1)`), bulk-соединение с LEDBAT-контроллером, `bridge send/transfers/cancel`; интеграционные тесты на netsim и тест p99 ввода под нагрузкой (24 МБ; 2 ГБ — `BRIDGE_LONG_TESTS=1`) |
-| 6b | готово, коммит `df00f89` (+ виртуальные файлы позже): роутер передаёт зажатую кнопку при перетаскивании файлов, `DragOffer`/`DragResult`, staging с ожиданием завершения, mock + интеграционный drag (сброс, отмена, «передумал»); Windows OLE (`CF_HDROP` ≤ 2 ГБ и виртуальные файлы `CFSTR_FILEDESCRIPTORW`/`CFSTR_FILECONTENTS` `IStream`), X11 XDND обеих ролей с нативным тестом. Spike `DoDragDrop` под `SendInput` и «в окно DAW» — ручные проверки D1–D6 |
-| 7 | готово, коммит `02cd07f`: протокол MIDI с проверкой сообщений, парсер/трекер нот/jitter-буфер в ядре (proptest), фича с потоком проигрывания и отпусканием нот при разрыве, Windows (WinMM + loopMIDI; spike WMS: нужен SDK — TODO), Linux (ALSA через `dlopen`, на живой системе не проверено); netsim: порядок и полнота при потерях 5 %; задержка p50 3,18 мс / p99 4,0 мс с буфером 3 мс, бенчмарк `midi/note_instrument_to_daw_loopback` |
-| 8 | готово, коммит `e5de7e2`: `DeviceStateMachine` (Pause/Resume/Leave/Rejoin, сеть с дебаунсом 3 с, профили с `auto_join`), `NetworkMonitor` (Windows IP Helper, Linux `/proc`), `profiles.toml`, выход с `LEAVING` без передозвона, возврат с дозвоном, фичи на паузе, `bridge pause/resume/leave/rejoin/profiles/profile`; интеграционные тесты на 3 узлах |
-| 9 | готово, коммит `08d8b42`: Tauri 2 + Svelte 5 (трей, автозапуск `bridged` и UI, подписка `Subscribe`, 7 разделов включая «Журнал», SVG-редактор раскладки с правкой размеров в мм, подтверждение входящих файлов, выбор MIDI-портов и jitter-буфера, оверлеи перехода и локатора, запасной режим Wayland, проверка UID на Unix IPC, Vitest + Playwright + `tauri-driver` в CI) |
-| 10 | готово, коммит `5e4ff1d`: `crates/ffi` на UniFFI 0.32.2 (`BridgeNode`, `AndroidClipboard`, `TouchpadFeature`), ввод текста на X11 через временные keysym (`X11Injector::text`), `Remap::relative_source` для устройств без `Enter`, `apps/android` (Kotlin + Jetpack Compose, Foreground Service `connectedDevice`, `MulticastLock`, `NetworkCallback`, CameraX + ZXing QR, `ACTION_SEND`/`ACTION_SEND_MULTIPLE`, SAF-экспорт, `ClipboardTileService`, тачпад и клавиатура), JUnit + Compose + JNI-интеграционные тесты и Android CI (cargo-ndk + эмулятор) |
-| macOS-final | готово, коммит `454b97e`: `NSPasteboard` с `org.nspasteboard.ConcealedType` и ленивой выдачей, перетаскивание (`NSDraggingDestination` + `NSFilePromiseProvider`), виртуальные MIDI-порты CoreMIDI (`midir`), `NetworkMonitor` (`sysctl NET_RT_DUMP`/`NET_RT_FLAGS` + `getifaddrs`), синхронизация раскладки (Carbon Text Input Sources), Caps Lock через IOKit `IOHIDSetModifierLockState`, цикл `NSApplication` в `bridged`, нативные тесты и матрица CI `macos-latest` (подпись/нотаризация релиза — через опциональные секреты Apple) |
-| Stage-4 TODOs | готово, коммит `7898ce6`: Wayland `Deactivated`, X11 XKB раскладка, Windows EDID, виртуальные файлы Windows (`FILEDESCRIPTORW`/`FILECONTENTS` `IStream`) + `ClipFormat::FILES` буфера, Wayland буфер (`ext-data-control-v1`/`zwlr-data-control-v1`), персистентные передачи через перезапуск `bridged`, `mac_addrs`/`expires_at` в `trust.toml`, 4 доп. fuzz-цели, бенчмарк `file_transfer`, `apps/desktop/scripts/check-licenses.mjs` + `THIRD_PARTY_NOTICES.md` |
-| 11 | готово (см. git log): актуализированы `README.md`, `.github/release-notes.md`, `HANDOFF.md`, `LIMITATIONS.md`, `MANUAL_TESTS.md`, статусы всех ADR; добавлены NSIS-хуки брандмауэра Windows (`apps/desktop/src-tauri/windows/hooks.nsh`), полная проверка бенчмарков (`xtask bench-check`) и релизного контура |
+---
 
-## Блок macOS в конце этапа (реализован)
+## Задел на `v0.3.0+`
 
-У владельца нет локального Mac, поэтому весь оставшийся код macOS написан под кросс-проверку `cargo clippy --target aarch64-apple-darwin` и проверяется в GitHub Actions на `macos-latest`:
+Приоритеты следующих релизов (после живой обратной связи пользователей `v0.2.0`):
 
-- буфер обмена (`NSPasteboard`, опрос `changeCount`, data provider, `org.nspasteboard.ConcealedType`) — готово;
-- перетаскивание (`NSDraggingDestination` + `NSFilePromiseProvider`), виртуальные MIDI-порты CoreMIDI, `NetworkMonitor` (`sysctl`/`getifaddrs`) — готово;
-- синхронизация раскладки (Text Input Sources), Caps Lock через IOKit `IOHIDSetModifierLockState`, цикл `NSApplication` в `bridged` — готово;
-- сборка Tauri-приложения на `macos-latest` в CI; подпись/нотаризация в `release.yml` включаются при заданных Apple secrets (иначе сборка идёт без подписи).
+1. **Повышенные права и защита ключей на ОС:**
+   - Windows: опциональная служба SYSTEM для работы с окнами администратора и UAC-диалогами ([ADR-0005](adr/0005-input-capture-and-injection.md)).
+   - Хранение закрытого ключа устройства в системном хранилище: macOS Keychain, Windows DPAPI, Linux Secret Service ([ADR-0004](adr/0004-identity-and-pairing.md)).
+   - Windows 11 25H2+: нативные виртуальные порты через Windows MIDI Services вместо ручной настройки loopMIDI.
+2. **Аудио и периферия:**
+   - Потоковое аудио между устройствами и режим «звук за курсором» поверх канала `RealtimeMedia` (QUIC datagrams).
+   - Автопереключение Bluetooth-наушников вслед за активным экраном.
+3. **Новые транспорты и мобильные сценарии:**
+   - Прямой транспорт по USB-кабелю и Wi-Fi Direct, а также опциональный self-hosted relay для работы между разными подсетями.
+   - Android: управление курсором на телефоне с ПК через `AccessibilityService` (`InputInjector`) и поддержка MIDI на Android.
+   - Синхронизация папок и быстрый поиск файлов по группе устройств на базе текущего файлового движка.
+4. **Платформенная полировка и CLI:**
+   - CLI-управление Fleet Control (`bridge control ...`) и флаг `--control` в `bridge permissions`.
+   - Wayland: автотесты CI в реальном композиторе ([ADR-0015](adr/0015-wayland.md)) и синхронизация раскладки по мере поддержки в `xdg-desktop-portal`.
+   - MIDI 2.0 / UMP ([ADR-0009](adr/0009-midi.md)), XDS (direct save) для X11 ([ADR-0008](adr/0008-drag-and-drop.md)), гостевой режим по QR со сроком действия, веб-клиент WebRTC и плагины (`FeatureId ≥ 32768`).
 
-## Отложено с этапа 1 (явные TODO)
+---
 
-- Windows: опциональная служба SYSTEM для окон с повышенными правами и UAC (ADR-0005).
-- Закрытие соединения после `Reject`/`Unpaired` ждёт досылки управляющего потока с паузой 50 мс
-  (подтверждения доставки в трейте `SendStream` нет); при RTT > 50 мс сообщение может потеряться,
-  но код закрытия и причина всё равно доходят в `CONNECTION_CLOSE`.
-- Хранение закрытого ключа в Keychain / DPAPI / Secret Service (ADR-0004).
-- Сопряжение сравнением SAS-кода (ADR-0004).
-- XDS (direct save) для X11 (ADR-0008).
-- MIDI 2.0 / UMP (ADR-0009).
-- CI с реальным Wayland-композитором (ADR-0015).
-- Wayland: раскладка и Lock-клавиши (нет в порталах).
-- MIDI на Android.
+## Точки расширения и их состояние
+
+| Функция | Точка расширения в архитектуре | Статус |
+|---|---|---|
+| Сопряжение сравнением SAS-кода | Симметричный 8-символьный SAS, связанный с TLS-идентичностями обеих сторон | **Реализовано в `v0.2.0`** |
+| Wake-on-LAN | `mac_addrs` в `trust.toml`, автосбор из телеметрии, `crates/daemon/src/wol.rs` | **Реализовано в `v0.2.0`** |
+| Общая история буфера обмена | Opt-in кольцевой буфер в RAM демона с фильтром `concealed`/`sensitive` | **Реализовано в `v0.2.0`** |
+| Пульт управления устройствами | `FeatureId::CONTROL`, `PermissionId::CONTROL`, `DeviceController` | **Реализовано в `v0.2.0`** |
+| Bluetooth LE, Wi-Fi Direct, кабель, relay | `Transport` + `TransportCaps`, разделение `Discovery` и транспорта | Задел `v0.3.0+` |
+| Автовыбор канала и бесшовное переключение | `ChannelScheduler`, `PeerSession`, `session_id` и `resume` в `ClientHello` | Задел `v0.3.0+` |
+| Звук между устройствами, «звук за курсором» | Класс канала `RealtimeMedia`, событие перехода курсора для фич | Задел `v0.3.0+` |
+| Автопереключение Bluetooth-наушников | Событие перехода курсора + новый трейт платформы | Задел `v0.3.0+` |
+| Телефон как второй экран | Виртуальный экран в `ScreenInfo` (геометрия не привязана к ОС) | Задел `v0.3.0+` |
+| Курсор на Android через Accessibility | `InputInjector` для Android | Задел `v0.3.0+` |
+| Гостевой режим по QR | Открытый набор прав + `expires_at` в `trust.toml` | Задел `v0.3.0+` |
+| Плагины и внешние интеграции | Диапазон `FeatureId ≥ 32768`, версионированный IPC-API демона | Задел `v0.3.0+` |
+| Синхронизация папок, поиск по устройствам | Движок файлов с докачкой и BLAKE3 | Задел `v0.3.0+` |
+| Веб-клиент WebRTC | Дополнительная реализация `Transport` | Задел `v0.3.0+` |
+
+## Заметки по известным инженерным компромиссам
+
+- Закрытие соединения после `Reject`/`Unpaired` ждёт досылки управляющего потока с паузой 50 мс; при RTT > 50 мс сообщение может не успеть дойти, но код закрытия и причина всегда доставляются в `CONNECTION_CLOSE`.
+- Весь платформенный стек macOS собирается и тестируется на `macos-latest` в GitHub Actions; ручная приёмка на физическом Mac описана в [MANUAL_TESTS.md](MANUAL_TESTS.md).
