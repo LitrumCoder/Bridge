@@ -3,12 +3,14 @@
 
 pub mod autostart;
 mod bulk;
+pub mod clip_history;
 pub mod config;
 pub mod logbuf;
 mod node;
 mod pairing_uri;
 pub mod profiles;
 mod trust;
+pub mod wol;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -19,17 +21,21 @@ use bridge_core::PairingSecret;
 use bridge_core::input::CaptureEvent;
 use bridge_core::midi::JitterConfig;
 use bridge_core::state::StateCommand;
+use bridge_feature_clipboard::ClipboardHandle;
+use bridge_feature_control::ControlHandle;
 use bridge_feature_files::{Direction, FilesHandle, TransferState, TransferStatus};
 use bridge_feature_input::InputControl;
 use bridge_ipc::{
     DaemonSettings, DeviceEntry, FallbackInput, IpcHandler, MidiPortInfo, MidiStreamEntry,
     NearbyEntry, PairTarget, PlatformCaps, ProfileEntry, Request, Response, TransferEntry, UiEvent,
 };
+use bridge_protocol::fleet::ControlCommand;
 use bridge_protocol::input::{HidUsage, MouseButton};
 use bridge_protocol::{DeviceId, PermissionId};
 use bridge_transport::ExpectedPeer;
 use tokio::sync::{Notify, broadcast};
 
+pub use clip_history::ClipboardHistory;
 pub use logbuf::{LogBuffer, LogLayer};
 pub use node::{LocalSender, NodeBuilder, NodeError, NodeEvent, NodeHandle, bind_transport};
 pub use pairing_uri::{PairingInvite, QrPayload, parse_pairing_uri};
@@ -43,6 +49,9 @@ pub struct Services {
     pub files: Option<FilesHandle>,
     pub midi: Option<bridge_feature_midi::MidiHandle>,
     pub input: Option<InputControl>,
+    pub control: Option<ControlHandle>,
+    pub clipboard: Option<ClipboardHandle>,
+    pub clipboard_history: ClipboardHistory,
     pub events: UiEvents,
     pub logs: LogBuffer,
     pub caps: PlatformCaps,
@@ -59,6 +68,9 @@ impl Default for Services {
             files: None,
             midi: None,
             input: None,
+            control: None,
+            clipboard: None,
+            clipboard_history: ClipboardHistory::default(),
             events,
             logs,
             caps: PlatformCaps::default(),
@@ -218,6 +230,7 @@ async fn handle_request(
                         connected: live.is_some(),
                         granted: t.granted.iter().map(|g| g.0).collect(),
                         last_seen: t.last_seen,
+                        mac_addrs: t.mac_addrs,
                     }
                 })
                 .collect();
@@ -385,6 +398,51 @@ async fn handle_request(
             shutdown.notify_one();
             Response::Ok
         }
+        Request::SendControl { device, command } => {
+            let Some(control) = &services.control else {
+                return Response::Error("fleet control is disabled on this device".into());
+            };
+            let Some(id) = resolve(node, &device) else {
+                return Response::Error(format!("no paired device matches {device}"));
+            };
+            let cmd = match ControlCommand::try_from(command) {
+                Ok(c) => c,
+                Err(e) => return Response::Error(e),
+            };
+            match control.send_command(id, cmd).await {
+                Ok(res) => Response::ControlResult(res.into()),
+                Err(e) => Response::Error(e),
+            }
+        }
+        Request::WakePeer { device } => {
+            let Some(id) = resolve(node, &device) else {
+                return Response::Error(format!("no paired device matches {device}"));
+            };
+            let Some(peer) = node.trust().get(&id) else {
+                return Response::Error(format!("no paired device matches {device}"));
+            };
+            match wol::wake_peer(&peer.mac_addrs, &peer.addrs) {
+                Ok(_) => Response::Ok,
+                Err(e) => Response::Error(e),
+            }
+        }
+        Request::ClipboardHistory => {
+            Response::ClipboardHistory(services.clipboard_history.entries())
+        }
+        Request::ReplayClipboardHistory { id } => {
+            let Some(clip) = &services.clipboard else {
+                return Response::Error("clipboard sharing is disabled on this device".into());
+            };
+            let Some(entry) = services.clipboard_history.get(id) else {
+                return Response::Error(format!("no clipboard history entry #{id}"));
+            };
+            clip.push_text(entry.text);
+            Response::Ok
+        }
+        Request::ClearClipboardHistory => {
+            services.clipboard_history.clear();
+            Response::Ok
+        }
     }
 }
 
@@ -480,6 +538,9 @@ fn apply_settings(node: &NodeHandle, services: &Services, mut next: DaemonSettin
         );
     }
 
+    services
+        .clipboard_history
+        .set_enabled(next.clipboard_history_enabled);
     *services.settings.lock().unwrap_or_else(|p| p.into_inner()) = next;
     Response::Ok
 }

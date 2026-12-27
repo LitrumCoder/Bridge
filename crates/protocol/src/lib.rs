@@ -15,6 +15,7 @@ pub mod control;
 mod envelope;
 mod error;
 pub mod files;
+pub mod fleet;
 mod frame;
 mod ids;
 pub mod input;

@@ -297,3 +297,150 @@ fn input_messages_match_golden_bytes() {
         "wire format changed; see ADR-0003 before blessing"
     );
 }
+
+fn fleet_samples() -> Vec<(&'static str, bridge_protocol::fleet::FleetMessage)> {
+    use bridge_protocol::fleet::*;
+    vec![
+        (
+            "telemetry",
+            DeviceTelemetry {
+                battery_percent: Some(82),
+                battery_charging: true,
+                volume: Some(65),
+                muted: false,
+                screen_locked: Some(false),
+                active_network: Some(BoundedString::truncating("Home-5G")),
+                app_version: BoundedString::truncating("0.2.0"),
+                lan_macs: BoundedVec::try_from_vec(vec![[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01]])
+                    .expect("fits"),
+                capabilities: ControlCapabilities::all(),
+            }
+            .into(),
+        ),
+        (
+            "cmd_set_volume",
+            FleetMessage::Command {
+                req_id: 1,
+                command: ControlCommand::SetVolume(55),
+            },
+        ),
+        (
+            "cmd_set_mute",
+            FleetMessage::Command {
+                req_id: 2,
+                command: ControlCommand::SetMute(true),
+            },
+        ),
+        (
+            "cmd_media_play_pause",
+            FleetMessage::Command {
+                req_id: 3,
+                command: ControlCommand::Media(MediaAction::PlayPause),
+            },
+        ),
+        (
+            "cmd_lock_screen",
+            FleetMessage::Command {
+                req_id: 4,
+                command: ControlCommand::LockScreen,
+            },
+        ),
+        (
+            "cmd_sleep",
+            FleetMessage::Command {
+                req_id: 5,
+                command: ControlCommand::Sleep,
+            },
+        ),
+        (
+            "cmd_display_off",
+            FleetMessage::Command {
+                req_id: 6,
+                command: ControlCommand::DisplayOff,
+            },
+        ),
+        (
+            "cmd_open_url",
+            FleetMessage::Command {
+                req_id: 7,
+                command: ControlCommand::OpenUrl(BoundedString::truncating("https://example.com")),
+            },
+        ),
+        (
+            "cmd_ping",
+            FleetMessage::Command {
+                req_id: 8,
+                command: ControlCommand::PingDevice,
+            },
+        ),
+        (
+            "cmd_request_state",
+            FleetMessage::Command {
+                req_id: 9,
+                command: ControlCommand::RequestState(StateRequest::Pause),
+            },
+        ),
+        (
+            "result_ok",
+            ControlResult {
+                req_id: 1,
+                ok: true,
+                message: BoundedString::truncating("ok"),
+            }
+            .into(),
+        ),
+        (
+            "result_denied",
+            ControlResult {
+                req_id: 2,
+                ok: false,
+                message: BoundedString::truncating("permission denied"),
+            }
+            .into(),
+        ),
+    ]
+}
+
+#[test]
+fn fleet_messages_match_golden_bytes() {
+    use bridge_protocol::fleet::FleetMessage;
+    let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "golden", "fleet.hex"]
+        .iter()
+        .collect();
+    let rendered: String = fleet_samples()
+        .iter()
+        .map(|(name, msg)| {
+            format!(
+                "{name} {}\n",
+                hex(&msg.to_envelope().expect("encode").to_bytes())
+            )
+        })
+        .collect();
+
+    let mut kinds: Vec<u16> = fleet_samples().iter().map(|(_, m)| m.kind()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(kinds, FleetMessage::KINDS.to_vec());
+
+    for (name, msg) in fleet_samples() {
+        let bytes = msg.to_envelope().expect("encode").to_bytes();
+        let env = Envelope::parse(&bytes).expect(name);
+        assert_eq!(
+            FleetMessage::from_envelope(&env).expect(name),
+            msg,
+            "{name}"
+        );
+    }
+
+    if std::env::var_os("BRIDGE_BLESS").is_some() {
+        std::fs::write(&path, &rendered).expect("write golden file");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path)
+        .expect("golden file missing; run with BRIDGE_BLESS=1 once")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        rendered, expected,
+        "wire format changed; see ADR-0003 before blessing"
+    );
+}

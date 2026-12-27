@@ -20,7 +20,9 @@ use bridge_protocol::{
 };
 
 use crate::clock::{ClockEstimate, ClockSample, ClockSync};
-use crate::feature::{FeatureCx, FeatureRegistry, Outgoing, PeerDownReason, PeerId, PeerView};
+use crate::feature::{
+    FeatureCx, FeatureRegistry, Outgoing, PeerDownReason, PeerGrants, PeerId, PeerView,
+};
 use crate::pairing::{
     self, Entropy, PairingError, PairingKey, PairingSecret, PairingWindow, Pake, Side,
 };
@@ -1110,9 +1112,9 @@ impl Core {
         Some(peer)
     }
 
-    fn views(&self, feature: FeatureId) -> Vec<PeerView> {
+    fn views(&self, feature: FeatureId) -> (Vec<PeerView>, Vec<PeerGrants>) {
         let permission = self.registry.info(feature).and_then(|i| i.permission);
-        let mut views: Vec<PeerView> = self
+        let mut items: Vec<(PeerView, PeerGrants)> = self
             .primary
             .values()
             .filter_map(|c| {
@@ -1120,18 +1122,24 @@ impl Core {
                 if s.phase != Phase::Active {
                     return None;
                 }
-                Some(PeerView {
+                let view = PeerView {
                     id: s.info.peer,
                     version: s.negotiated(feature)?,
                     allows_us: permission.is_none_or(|p| s.remote_grants.contains(&p)),
                     state: s.remote_state,
                     platform: s.peer.as_ref().map_or(Platform::UNKNOWN, |p| p.platform),
                     clock_offset: s.clock.estimate().map(|e| e.offset),
-                })
+                };
+                let grants = PeerGrants {
+                    id: s.info.peer,
+                    granted_to_peer: s.info.granted.clone(),
+                    granted_to_us: s.remote_grants.clone(),
+                };
+                Some((view, grants))
             })
             .collect();
-        views.sort_by_key(|v| v.id);
-        views
+        items.sort_by_key(|(v, _)| v.id);
+        items.into_iter().unzip()
     }
 
     fn dispatch_simple(
@@ -1140,13 +1148,14 @@ impl Core {
         feature: FeatureId,
         call: impl FnOnce(&mut dyn crate::Feature, &mut FeatureCx<'_>),
     ) {
-        let views = self.views(feature);
+        let (views, grants) = self.views(feature);
         let mut out = std::mem::take(&mut self.outgoing);
         if let Some((_, f)) = self.registry.get_mut(feature) {
             let mut cx = FeatureCx {
                 now,
                 feature,
                 peers: &views,
+                grants: &grants,
                 out: &mut out,
             };
             call(f, &mut cx);
@@ -1165,7 +1174,7 @@ impl Core {
         ) -> Result<(), crate::FeatureError>,
         conn: ConnId,
     ) {
-        let views = self.views(feature);
+        let (views, grants) = self.views(feature);
         let mut out = std::mem::take(&mut self.outgoing);
         let result = match self.registry.get_mut(feature) {
             Some((_, f)) => {
@@ -1173,6 +1182,7 @@ impl Core {
                     now,
                     feature,
                     peers: &views,
+                    grants: &grants,
                     out: &mut out,
                 };
                 call(f, &mut cx)

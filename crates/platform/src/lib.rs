@@ -8,9 +8,14 @@ pub use bridge_protocol::clipboard::ClipFormat;
 use bridge_protocol::input::{HidUsage, LayoutTag, LockState, MouseButton};
 
 pub mod clipfmt;
+pub mod device_control;
 mod midi;
 pub mod network;
 
+pub use device_control::{
+    ControlError, DeviceController, LocalTelemetry, NoopDeviceController, native_device_control,
+    validate_open_url,
+};
 pub use midi::{MidiIn, MidiOut, MidiPorts, MidiSink, native_midi};
 
 /// Asks for 1 ms timer resolution for the rest of the process. Windows sleeps in
@@ -29,6 +34,8 @@ pub use bridge_core::input::{CaptureEvent, Decision};
 pub mod keymap;
 #[cfg(target_os = "linux")]
 pub mod linux_alsa;
+#[cfg(target_os = "linux")]
+pub mod linux_device_control;
 #[cfg(target_os = "linux")]
 pub mod linux_wayland;
 #[cfg(target_os = "linux")]

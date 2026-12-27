@@ -23,6 +23,7 @@ bridge-feature-input.workspace = true
 bridge-feature-clipboard.workspace = true
 bridge-feature-files.workspace = true
 bridge-feature-midi.workspace = true
+bridge-feature-control.workspace = true
 bridge-ipc.workspace = true
 bytes.workspace = true
 clap.workspace = true

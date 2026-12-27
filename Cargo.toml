@@ -10,6 +10,7 @@ members = [
     "crates/features/clipboard",
     "crates/features/files",
     "crates/features/midi",
+    "crates/features/control",
     "crates/ipc",
     "crates/daemon",
     "crates/cli",
@@ -35,6 +36,7 @@ bridge-feature-input = { path = "crates/features/input" }
 bridge-feature-clipboard = { path = "crates/features/clipboard" }
 bridge-feature-files = { path = "crates/features/files" }
 bridge-feature-midi = { path = "crates/features/midi" }
+bridge-feature-control = { path = "crates/features/control" }
 bridge-ipc = { path = "crates/ipc" }
 bridge-daemon = { path = "crates/daemon" }
 

@@ -25,6 +25,8 @@ pub struct DaemonConfig {
     pub midi_allowed_ports: Vec<String>,
     #[serde(default)]
     pub hotkeys: HotkeysConfig,
+    #[serde(default)]
+    pub clipboard_history_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +81,7 @@ impl Default for DaemonConfig {
             midi_adaptive: false,
             midi_allowed_ports: Vec::new(),
             hotkeys: HotkeysConfig::default(),
+            clipboard_history_enabled: false,
         }
     }
 }
@@ -104,6 +107,7 @@ impl DaemonConfig {
                 emergency: self.hotkeys.emergency,
                 goto_prefix: self.hotkeys.goto_prefix,
             },
+            clipboard_history_enabled: self.clipboard_history_enabled,
         }
     }
 
@@ -121,6 +125,7 @@ impl DaemonConfig {
                 emergency: s.hotkeys.emergency.clone(),
                 goto_prefix: s.hotkeys.goto_prefix.clone(),
             },
+            clipboard_history_enabled: s.clipboard_history_enabled,
         }
     }
 }
@@ -268,6 +273,7 @@ mod tests {
                 emergency: "Ctrl+Alt+Shift+Esc".into(),
                 goto_prefix: "Ctrl+Alt+F1..F9".into(),
             },
+            clipboard_history_enabled: true,
         };
         save(&path, &cfg).expect("save");
         assert_eq!(load(&path), cfg);

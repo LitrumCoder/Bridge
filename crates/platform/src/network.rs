@@ -133,7 +133,7 @@ fn bsd_sockaddr_netmask(sa: &[u8]) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(octets))
 }
 
-fn bsd_sockaddr_mac(sa: &[u8]) -> Option<[u8; 6]> {
+pub(crate) fn bsd_sockaddr_mac(sa: &[u8]) -> Option<[u8; 6]> {
     if sa.len() < 8 || sa[1] != BSD_AF_LINK {
         return None;
     }

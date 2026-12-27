@@ -8,19 +8,22 @@ use std::sync::Arc;
 
 use bridge_core::input::RouterEvent;
 use bridge_core::midi::JitterConfig;
+use bridge_core::state::StateCommand;
 use bridge_daemon::{
     AUTOSTART_ID, LogLayer, NodeBuilder, NodeEvent, Services, TrustStore, autostart,
     bind_transport, config, ipc_handler, transfer_entry,
 };
 use bridge_discovery::MdnsDiscovery;
 use bridge_feature_clipboard::{ClipboardConfig, ClipboardFeature};
+use bridge_feature_control::{ControlConfig, ControlEvent, ControlFeature};
 use bridge_feature_files::{CursorEvent, DragWiring, FilesConfig, FilesEvent, FilesFeature};
 use bridge_feature_input::{InputConfig, InputFeature, Wake};
 use bridge_feature_midi::{MidiConfig, MidiFeature};
-use bridge_ipc::{IpcClient, IpcServer, PlatformCaps, UiEvent, default_endpoint};
+use bridge_ipc::{IpcClient, IpcServer, PeerTelemetry, PlatformCaps, UiEvent, default_endpoint};
 use bridge_platform::{
     CaptureSink, InputCapture, InputInjector, LocalScreen, Platform, PlatformError, ScreenInfo,
 };
+use bridge_protocol::fleet::StateRequest;
 use bridge_protocol::input::{HidUsage, LayoutTag, LockState, MouseButton};
 use bridge_protocol::{DeviceId, FeatureId};
 use bridge_transport::DeviceIdentity;
@@ -62,6 +65,9 @@ struct Args {
     /// Do not forward MIDI.
     #[arg(long)]
     no_midi: bool,
+    /// Disable Fleet Control telemetry and remote device control.
+    #[arg(long)]
+    no_control: bool,
     /// Where received files go (default: Downloads/Bridge).
     #[arg(long)]
     download_dir: Option<PathBuf>,
@@ -228,6 +234,9 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
         .into_settings(autostart::is_enabled(AUTOSTART_ID), &default_downloads);
     services.config_path = Some(config_path);
     services.autostart_exe = std::env::current_exe().ok();
+    services
+        .clipboard_history
+        .set_enabled(settings.clipboard_history_enabled);
     *services.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings.clone();
 
     let mut caps = PlatformCaps {
@@ -240,6 +249,7 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
     let transport =
         bind_transport(args.listen, identity, trust.clone()).map_err(|e| e.to_string())?;
     let profiles_path = data_dir.join("profiles.toml");
+    let trust_for_features = trust.clone();
     let mut builder = NodeBuilder::new(name.clone(), trust)
         .hide_name(settings.hide_name)
         .profiles(
@@ -376,7 +386,21 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
                     ..ClipboardConfig::default()
                 };
                 match ClipboardFeature::new(clipboard, ccfg, post) {
-                    Ok(f) => {
+                    Ok(mut f) => {
+                        let history = services.clipboard_history.clone();
+                        let trust_clip = trust_for_features.clone();
+                        let local_name = name.clone();
+                        f = f.with_text_observer(Arc::new(move |source, text, concealed| {
+                            let source_name = match source {
+                                None => local_name.clone(),
+                                Some(peer) => trust_clip
+                                    .get(&peer)
+                                    .and_then(|p| p.name)
+                                    .unwrap_or_else(|| peer.fingerprint()),
+                            };
+                            history.record(&text, concealed, source, source_name);
+                        }));
+                        services.clipboard = Some(f.handle());
                         caps.clipboard = true;
                         builder = builder.feature(f).map_err(|e| e.to_string())?;
                     }
@@ -393,6 +417,20 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
         }
     }
 
+    let mut control_events_rx = None;
+    if !args.no_control {
+        let controller = bridge_platform::native_device_control();
+        let post = builder.local_sender(FeatureId::CONTROL).into_post();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut feature, handle) = ControlFeature::new(controller, ControlConfig::default(), post);
+        feature = feature.on_event(Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        }));
+        services.control = Some(handle);
+        control_events_rx = Some(rx);
+        builder = builder.feature(feature).map_err(|e| e.to_string())?;
+    }
+
     services.caps = caps;
 
     if !args.no_mdns {
@@ -403,6 +441,46 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
     }
     let node = builder.start(transport).map_err(|e| e.to_string())?;
     info!(device = %id.to_base32(), %name, listen = %node.status().listen, "bridged started");
+
+    if let Some(mut rx) = control_events_rx {
+        let node_ctrl = node.clone();
+        let trust_ctrl = trust_for_features.clone();
+        let ui_ctrl = services.events.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    ControlEvent::TelemetryUpdated {
+                        peer,
+                        telemetry,
+                        updated_at_ms,
+                    } => {
+                        if !telemetry.lan_macs.is_empty() {
+                            trust_ctrl.note_lan_macs(&peer, &telemetry.lan_macs);
+                        }
+                        let dto = PeerTelemetry::from_wire(&telemetry, updated_at_ms);
+                        node_ctrl.set_peer_telemetry(peer, Some(dto.clone()));
+                        ui_ctrl.push(UiEvent::TelemetryUpdated {
+                            device: peer,
+                            telemetry: dto,
+                        });
+                    }
+                    ControlEvent::TelemetryCleared { peer } => {
+                        node_ctrl.set_peer_telemetry(peer, None);
+                    }
+                    ControlEvent::Pinged { peer } => {
+                        ui_ctrl.push(UiEvent::PeerPinged { device: peer });
+                    }
+                    ControlEvent::StateRequested { request, .. } => {
+                        let cmd = match request {
+                            StateRequest::Pause => StateCommand::Pause,
+                            StateRequest::Resume => StateCommand::Resume,
+                        };
+                        node_ctrl.set_state(cmd);
+                    }
+                }
+            }
+        });
+    }
 
     {
         let mut rx = node.subscribe();

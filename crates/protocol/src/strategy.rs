@@ -271,6 +271,134 @@ pub fn input_message() -> impl Strategy<Value = crate::input::InputMessage> {
     ]
 }
 
+pub fn control_capabilities() -> impl Strategy<Value = crate::fleet::ControlCapabilities> {
+    (
+        any::<(bool, bool, bool, bool, bool)>(),
+        any::<(bool, bool, bool, bool)>(),
+    )
+        .prop_map(
+            |(
+                (volume, media, lock_screen, sleep, display_off),
+                (open_url, ping, battery, wake_on_lan),
+            )| crate::fleet::ControlCapabilities {
+                volume,
+                media,
+                lock_screen,
+                sleep,
+                display_off,
+                open_url,
+                ping,
+                battery,
+                wake_on_lan,
+            },
+        )
+}
+
+fn valid_mac() -> impl Strategy<Value = [u8; 6]> {
+    any::<[u8; 6]>().prop_filter("non-zero, non-broadcast mac", |m| {
+        *m != [0; 6] && *m != [0xff; 6]
+    })
+}
+
+pub fn device_telemetry() -> impl Strategy<Value = crate::fleet::DeviceTelemetry> {
+    use crate::fleet::*;
+    (
+        proptest::option::of(0u8..=100),
+        any::<bool>(),
+        proptest::option::of(0u8..=100),
+        any::<bool>(),
+        proptest::option::of(any::<bool>()),
+        proptest::option::of(bounded_string::<MAX_NETWORK_NAME_LEN>()),
+        bounded_string::<MAX_APP_VERSION_LEN>(),
+        btree_set(valid_mac(), 0..=MAX_LAN_MACS),
+        control_capabilities(),
+    )
+        .prop_map(
+            |(
+                battery_percent,
+                battery_charging,
+                volume,
+                muted,
+                screen_locked,
+                active_network,
+                app_version,
+                macs,
+                capabilities,
+            )| DeviceTelemetry {
+                battery_percent,
+                battery_charging,
+                volume,
+                muted,
+                screen_locked,
+                active_network,
+                app_version,
+                lan_macs: BoundedVec::try_from_vec(macs.into_iter().collect()).unwrap_or_default(),
+                capabilities,
+            },
+        )
+}
+
+fn valid_http_url() -> impl Strategy<Value = BoundedString<{ crate::fleet::MAX_URL_LEN }>> {
+    (
+        prop_oneof![Just("http://"), Just("https://")],
+        "[a-z0-9]{1,12}(\\.[a-z0-9]{1,8}){0,2}",
+        proptest::option::of(1u16..=65535),
+        "(/[a-zA-Z0-9._~-]{1,12}){0,3}",
+    )
+        .prop_map(|(scheme, host, port, path)| {
+            let s = match port {
+                Some(p) => format!("{scheme}{host}:{p}{path}"),
+                None => format!("{scheme}{host}{path}"),
+            };
+            BoundedString::truncating(&s)
+        })
+}
+
+pub fn control_command() -> impl Strategy<Value = crate::fleet::ControlCommand> {
+    use crate::fleet::*;
+    let media = prop_oneof![
+        Just(MediaAction::PlayPause),
+        Just(MediaAction::Next),
+        Just(MediaAction::Prev),
+        Just(MediaAction::Stop),
+    ];
+    let state = prop_oneof![Just(StateRequest::Pause), Just(StateRequest::Resume)];
+    prop_oneof![
+        (0u8..=100).prop_map(ControlCommand::SetVolume),
+        any::<bool>().prop_map(ControlCommand::SetMute),
+        media.prop_map(ControlCommand::Media),
+        Just(ControlCommand::LockScreen),
+        Just(ControlCommand::Sleep),
+        Just(ControlCommand::DisplayOff),
+        valid_http_url().prop_map(ControlCommand::OpenUrl),
+        Just(ControlCommand::PingDevice),
+        state.prop_map(ControlCommand::RequestState),
+    ]
+}
+
+pub fn control_result() -> impl Strategy<Value = crate::fleet::ControlResult> {
+    (
+        any::<u64>(),
+        any::<bool>(),
+        bounded_string::<{ crate::fleet::MAX_RESULT_MSG_LEN }>(),
+    )
+        .prop_map(|(req_id, ok, message)| crate::fleet::ControlResult {
+            req_id,
+            ok,
+            message,
+        })
+}
+
+pub fn fleet_message() -> impl Strategy<Value = crate::fleet::FleetMessage> {
+    prop_oneof![
+        device_telemetry().prop_map(crate::fleet::FleetMessage::Telemetry),
+        (any::<u64>(), control_command()).prop_map(|(req_id, command)| {
+            crate::fleet::FleetMessage::Command { req_id, command }
+        }),
+        control_result().prop_map(crate::fleet::FleetMessage::Result),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +432,29 @@ mod tests {
 
         #[test]
         fn encoding_is_deterministic(msg in control_message()) {
+            let a = msg.to_envelope().unwrap().to_bytes();
+            let b = msg.clone().to_envelope().unwrap().to_bytes();
+            prop_assert_eq!(a, b);
+        }
+
+        #[test]
+        fn fleet_message_roundtrips_through_envelope_and_frame(msg in fleet_message()) {
+            let env = msg.to_envelope().unwrap();
+            let mut wire = Vec::new();
+            let limit = crate::ChannelClass::Control.max_frame_len();
+            encode_frame(&env.to_bytes(), limit, &mut wire).unwrap();
+
+            let mut dec = FrameDecoder::new(limit);
+            dec.push(&wire);
+            let frame = dec.next_frame().unwrap().unwrap();
+            let decoded =
+                crate::fleet::FleetMessage::from_envelope(&Envelope::parse(&frame).unwrap())
+                    .unwrap();
+            prop_assert_eq!(decoded, msg);
+        }
+
+        #[test]
+        fn fleet_encoding_is_deterministic(msg in fleet_message()) {
             let a = msg.to_envelope().unwrap().to_bytes();
             let b = msg.clone().to_envelope().unwrap().to_bytes();
             prop_assert_eq!(a, b);

@@ -12,11 +12,12 @@ use bridge_transport::TrustPolicy;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-pub const ALL_PERMISSIONS: [PermissionId; 4] = [
+pub const ALL_PERMISSIONS: [PermissionId; 5] = [
     PermissionId::INPUT,
     PermissionId::FILES,
     PermissionId::CLIPBOARD,
     PermissionId::MIDI,
+    PermissionId::CONTROL,
 ];
 const MAX_ADDRS: usize = 8;
 const MAX_MACS: usize = 4;
@@ -207,6 +208,36 @@ impl TrustStore {
             return false;
         }
         self.update(id, |p| record_mac(&mut p.mac_addrs, normalized))
+    }
+
+    /// Records binary LAN MAC addresses reported in peer `DeviceTelemetry`.
+    /// Only writes `trust.toml` when the stored MAC list actually changes.
+    pub fn note_lan_macs(&self, id: &DeviceId, macs: &[[u8; 6]]) -> bool {
+        let formatted: Vec<String> = macs
+            .iter()
+            .copied()
+            .filter(|m| *m != [0; 6] && *m != [0xff; 6])
+            .map(format_mac)
+            .collect();
+        if formatted.is_empty() {
+            return false;
+        }
+        let changed = {
+            let mut state = self.lock();
+            let Some(peer) = state.peers.get_mut(id) else {
+                return false;
+            };
+            let before = peer.mac_addrs.clone();
+            // Insert in reverse order so the first reported MAC stays at index 0.
+            for m in formatted.into_iter().rev() {
+                record_mac(&mut peer.mac_addrs, m);
+            }
+            peer.mac_addrs != before
+        };
+        if changed {
+            self.save();
+        }
+        changed
     }
 
     /// Sets or clears the unix-timestamp expiry of an existing trusted peer.
