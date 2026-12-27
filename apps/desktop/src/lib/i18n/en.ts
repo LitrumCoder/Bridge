@@ -27,6 +27,8 @@ export const en: Dict = {
     show: 'Show',
     hide: 'Collapse',
     thisDevice: 'This PC',
+    msUnit: 'ms',
+    mmUnit: 'mm',
   },
   cursor: {
     here: 'The cursor is on this device',

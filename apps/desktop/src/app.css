@@ -17,6 +17,7 @@
   --muted: #564b41;
   --line: #16120f;
   --line-soft: #e0cbab;
+  --line-disabled: #b39773;
   --honey: #f7c927;
   --honey-hover: #ffda4d;
   --accent: #f7c927;
@@ -60,6 +61,7 @@
     --muted: #b5c3d6;
     --line: #33455e;
     --line-soft: #26364d;
+    --line-disabled: #465d7d;
     --honey: #f7c927;
     --honey-hover: #ffda4d;
     --accent: #f7c927;
@@ -92,6 +94,7 @@
   --muted: #b5c3d6;
   --line: #33455e;
   --line-soft: #26364d;
+  --line-disabled: #465d7d;
   --honey: #f7c927;
   --honey-hover: #ffda4d;
   --accent: #f7c927;
@@ -202,9 +205,9 @@ button.primary:hover:not(:disabled) {
 
 button.primary:disabled {
   background: var(--cloud-warm);
-  border-color: var(--line-soft);
+  border-color: var(--line-disabled);
   color: var(--muted);
-  opacity: 0.72;
+  opacity: 0.78;
   box-shadow: none;
 }
 
