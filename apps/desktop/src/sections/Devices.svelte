@@ -288,9 +288,9 @@
         <div class="row" style="gap:7px">
           <strong class="device-name">{d.name ?? fingerprint(d.id)}</strong>
           {#if isCursorHere}
-            <span class="pill honey">
+            <span class="pill honey" data-testid="cursor-here-badge">
               <Icon name="bee" size={13} />
-              {t.cursor.on}
+              {t.devices.cursorHereBadge}
             </span>
           {/if}
           <span class="pill" class:ok={st.kind === 'ok'} class:warn={st.kind === 'warn'}>
@@ -652,11 +652,11 @@
   .sas-box {
     display: flex;
     flex-direction: column;
-    align-items: flex-end;
+    align-items: center;
     background: var(--panel);
     border: 1.5px solid var(--line);
     border-radius: 10px;
-    padding: 5px 11px;
+    padding: 6px 12px;
     box-shadow: var(--shadow-sm);
   }
 
@@ -676,7 +676,7 @@
 
   .device-card.cursor-active {
     border-width: 2px;
-    box-shadow: 0 0 0 2px var(--honey), var(--shadow-md);
+    box-shadow: 0 0 0 2.5px var(--honey), 5px 5px 0 var(--ink-shadow);
   }
 
   .os-badge {
@@ -743,10 +743,26 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 3px 8px 3px 4px;
+    height: 34px;
+    padding: 0 10px 0 4px;
     border-radius: 9px;
     background: var(--panel);
     border: 1.5px solid var(--line);
+  }
+
+  .vol-control button {
+    height: 26px;
+    padding: 0 7px;
+    box-shadow: none;
+  }
+
+  .fleet-row .segmented {
+    height: 34px;
+  }
+
+  .fleet-row .segmented button {
+    height: 100%;
+    padding: 0 10px;
   }
 
   .vol-control input[type='range'] {

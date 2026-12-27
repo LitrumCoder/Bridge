@@ -173,7 +173,7 @@
           <Icon name="crown" size={14} />
           <span>
             {daemon.license.tier === 'trial'
-              ? `${t.license.tierTrial} (${daemon.license.trial_days_left}d)`
+              ? `${t.license.tierTrial} (${t.license.trialShort.replace('{days}', String(daemon.license.trial_days_left))})`
               : daemon.license.tier === 'pro'
                 ? t.license.tierPro
                 : daemon.license.tier === 'team'
@@ -549,6 +549,7 @@
     padding: 22px 26px 36px;
     max-width: 1040px;
     width: 100%;
+    margin: 0 auto;
   }
 
   .notes-list {

@@ -103,7 +103,7 @@
 <h2>{t.settings.appearance}</h2>
 <div class="card col">
   <div class="row">
-    <strong>{t.settings.theme}</strong>
+    <strong class="setting-label">{t.settings.theme}</strong>
     <div class="segmented" role="radiogroup" aria-label={t.settings.theme}>
       {#each themes as th (th.id)}
         <button
@@ -120,7 +120,7 @@
   </div>
 
   <div class="row">
-    <strong>{t.settings.language}</strong>
+    <strong class="setting-label">{t.settings.language}</strong>
     <select
       value={settings.lang}
       onchange={(e) => settings.setLang((e.currentTarget as HTMLSelectElement).value as Lang)}
@@ -478,6 +478,10 @@
 </section>
 
 <style>
+  .setting-label {
+    min-width: 148px;
+  }
+
   .cta-link {
     display: inline-flex;
     align-items: center;

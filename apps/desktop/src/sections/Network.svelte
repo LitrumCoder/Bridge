@@ -43,6 +43,23 @@
     }
   }
 
+  function ifaceKindLabel(kind: string): string {
+    switch (kind) {
+      case 'physical_lan':
+        return t.network.ifaceKindPhysical;
+      case 'vpn':
+        return t.network.ifaceKindVpn;
+      case 'virtual':
+        return t.network.ifaceKindVirtual;
+      case 'link_local':
+        return t.network.ifaceKindLinkLocal;
+      case 'loopback':
+        return t.network.ifaceKindLoopback;
+      default:
+        return kind;
+    }
+  }
+
   async function saveProfile() {
     if (await daemon.run({ SaveProfile: { name: name.trim(), auto_join: autoJoin } })) name = '';
   }
@@ -162,8 +179,9 @@
 
       <div class="diag-tile">
         <span class="tile-label muted">{t.network.mdnsBeacon}</span>
-        <span class="mono" style="font-size:12.5px">
-          mDNS {d.mdns_active ? '✓' : '×'} · UDP {d.quic_port}/{d.udp_beacon_port}
+        <span class="mono discovery-line">
+          <span>mDNS {d.mdns_active ? '✓' : '×'}</span>
+          <span class="udp-ports">UDP {d.quic_port}/{d.udp_beacon_port}</span>
         </span>
       </div>
 
@@ -209,7 +227,7 @@
                     {/if}
                   </td>
                   <td class="mono">{iface.ip}{iface.prefix_len != null ? `/${iface.prefix_len}` : ''}</td>
-                  <td class="muted mono">{iface.kind}</td>
+                  <td class="muted">{ifaceKindLabel(iface.kind)}</td>
                   <td>
                     <span class="dot" class:ok={iface.is_up}></span>
                     {iface.is_up ? 'UP' : 'DOWN'}
@@ -307,6 +325,18 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+  }
+
+  .discovery-line {
+    font-size: 12.5px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    align-items: center;
+  }
+
+  .udp-ports {
+    white-space: nowrap;
   }
 
   .table-wrap {
