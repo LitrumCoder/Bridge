@@ -37,7 +37,7 @@ beforeEach(() => {
   updater.autoUpdate = true;
   updater.channel = 'stable';
   updater.skippedVersion = null;
-  updater.silentInstall = false;
+  updater.silentInstall = true;
   updater.dismissedVersion = null;
   settings.setLang('en');
   settings.setTheme('light');
@@ -369,10 +369,10 @@ describe('App', () => {
     await fireEvent.click(screen.getByTestId('toggle-update-notes'));
     expect((await screen.findByTestId('update-notes')).textContent).toContain('Fleet Control polish');
 
-    // Install
+    // Install (silent in-place upgrade is enabled by default)
     await fireEvent.click(screen.getByTestId('install-update'));
     await waitFor(() => expect(installUpdateCalls).toBe(1));
-    expect(lastInstallSilent).toBe(false);
+    expect(lastInstallSilent).toBe(true);
 
     // Skip version
     await fireEvent.click(screen.getByTestId('skip-update'));

@@ -65,14 +65,17 @@ fn screen(index: usize, id: CGDirectDisplayID) -> LocalScreen {
     let pixels = CGDisplayMode::pixel_width(mode.as_deref()) as f64;
     let scale = if pixels > 0.0 { pixels / w } else { 1.0 };
     let mm = CGDisplayScreenSize(id);
+    let px_w = w.round() as u32;
+    let px_h = b.size.height.max(1.0).round() as u32;
     LocalScreen {
         id: index as u32,
-        px_w: w.round() as u32,
-        px_h: b.size.height.max(1.0).round() as u32,
+        px_w,
+        px_h,
         origin_x: b.origin.x.round() as i32,
         origin_y: b.origin.y.round() as i32,
         scale_permille: (scale * 1000.0).round() as u32,
-        size_mm: (mm.width > 1.0 && mm.height > 1.0).then_some((mm.width, mm.height)),
+        size_mm: (mm.width > 1.0 && mm.height > 1.0)
+            .then(|| bridge_core::orient_size_mm(mm.width, mm.height, px_w, px_h)),
     }
 }
 

@@ -299,6 +299,11 @@
           <div class="progress-fill" style={`width:${pct}%`}></div>
         </div>
       </div>
+    {:else if updater.status.kind === 'installing'}
+      <div class="card accent-card row" data-testid="update-banner">
+        <Icon name="update" size={18} />
+        <strong>{t.updates.installing.replace('{version}', updater.status.version)}</strong>
+      </div>
     {:else if updater.status.kind === 'ready' && updater.dismissedVersion !== updater.status.version}
       {@const ready = updater.status}
       <div class="card accent-card col" data-testid="update-banner">

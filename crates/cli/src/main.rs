@@ -141,7 +141,7 @@ enum Command {
         #[arg(long)]
         repair: bool,
     },
-    /// Check for or download Bridge release updates.
+    /// Check for, download, or silently install Bridge release updates.
     Update {
         /// Check whether a newer Bridge release is available.
         #[arg(long)]
@@ -149,6 +149,9 @@ enum Command {
         /// Download and verify the installer for this platform (supports HTTP Range resume).
         #[arg(long)]
         download: bool,
+        /// Download, verify, and silently apply the update in place without uninstall wizards.
+        #[arg(long)]
+        install: bool,
         /// Release channel: stable or beta.
         #[arg(long, default_value = "stable")]
         channel: String,
@@ -201,6 +204,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     if let Command::Update {
         check: _,
         download,
+        install,
         channel,
         out,
         manifest_url,
@@ -208,7 +212,8 @@ async fn run(cli: Cli) -> Result<(), String> {
     {
         let channel = update::Channel::parse(&channel)?;
         return update::run_cli_update(update::UpdateOptions {
-            download,
+            download: download || install,
+            install,
             channel,
             out_dir: out,
             manifest_url,

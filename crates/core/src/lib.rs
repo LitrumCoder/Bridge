@@ -14,7 +14,7 @@ mod scheduler;
 pub mod state;
 mod time;
 
-pub use layout::LocalScreen;
+pub use layout::{LocalScreen, orient_size_mm};
 pub use pairing::{Entropy, PAIRING_WINDOW, PairingError, PairingSecret};
 
 pub use feature::{

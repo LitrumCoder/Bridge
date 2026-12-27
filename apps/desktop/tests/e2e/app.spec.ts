@@ -31,11 +31,13 @@ test.describe('Bridge Desktop UI (mock IPC)', () => {
     await page.getByTestId('show-code').click();
     await expect(page.getByTestId('pair-code')).toHaveText('483 921');
 
-    // Layout: edit screen size on sky canvas and save
+    // Layout: edit screen size on sky canvas, rotate 90°, and save
     await page.locator('[data-section="layout"]').click();
     await page.locator('svg.editor rect').first().click();
     await page.getByTestId('screen-size-editor').locator('input').first().fill('620');
-    await page.getByTestId('screen-size-editor').locator('button').click();
+    await page.getByTestId('apply-screen-size').click();
+    await page.getByTestId('swap-orientation').click();
+    await page.getByTestId('swap-orientation').click();
     await page.getByTestId('save-layout').click();
 
     // Files & Shared Clipboard History

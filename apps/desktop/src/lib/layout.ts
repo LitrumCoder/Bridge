@@ -32,27 +32,48 @@ export function moveDevice(screens: ScreenPlacement[], device: DeviceId, dx: num
   );
 }
 
-function nearest(own: [number, number], others: [number, number][], limit: number): number {
+function nearestMulti(ownSpans: [number, number][], otherSpans: [number, number][], limit: number): number {
   let best = 0;
   let bestDist = limit + 1;
-  for (const [a, b] of others) {
-    for (const delta of [a - own[1], b - own[0], a - own[0], b - own[1]]) {
-      if (Math.abs(delta) < bestDist) {
-        best = delta;
-        bestDist = Math.abs(delta);
+  for (const own of ownSpans) {
+    for (const [a, b] of otherSpans) {
+      for (const delta of [a - own[1], b - own[0], a - own[0], b - own[1]]) {
+        if (Math.abs(delta) < bestDist) {
+          best = delta;
+          bestDist = Math.abs(delta);
+        }
       }
     }
   }
   return bestDist <= limit ? best : 0;
 }
 
-/** Shifts `device` so its edges meet the nearest edges of other devices within `limit` mm. */
+/** Shifts `device` so any of its monitor edges meet the nearest monitor edges of other devices within `limit` mm. */
 export function snap(screens: ScreenPlacement[], device: DeviceId, limit = SNAP_MM): ScreenPlacement[] {
-  const me = deviceBounds(screens, device);
-  const others = devices(screens)
-    .filter((d) => !sameId(d, device))
-    .map((d) => deviceBounds(screens, d));
-  const dx = nearest([me.x, me.x + me.w], others.map((o) => [o.x, o.x + o.w]), limit);
-  const dy = nearest([me.y, me.y + me.h], others.map((o) => [o.y, o.y + o.h]), limit);
+  const ownRects = screens.filter((s) => sameId(s.device, device)).map((s) => s.rect_mm);
+  const otherRects = screens.filter((s) => !sameId(s.device, device)).map((s) => s.rect_mm);
+  if (ownRects.length === 0 || otherRects.length === 0) return screens;
+  const dx = nearestMulti(
+    ownRects.map((r) => [r.x, r.x + r.w]),
+    otherRects.map((o) => [o.x, o.x + o.w]),
+    limit,
+  );
+  const dy = nearestMulti(
+    ownRects.map((r) => [r.y, r.y + r.h]),
+    otherRects.map((o) => [o.y, o.y + o.h]),
+    limit,
+  );
   return dx === 0 && dy === 0 ? screens : moveDevice(screens, device, dx, dy);
+}
+
+/** Picks the best monitor to display a device's name label (leftmost, breaking ties by topmost). */
+export function labelScreen(screens: ScreenPlacement[], device: DeviceId): ScreenPlacement | undefined {
+  const mine = screens.filter((s) => sameId(s.device, device));
+  if (mine.length === 0) return undefined;
+  return mine.reduce((best, cur) =>
+    cur.rect_mm.x < best.rect_mm.x - 1 ||
+    (Math.abs(cur.rect_mm.x - best.rect_mm.x) <= 1 && cur.rect_mm.y < best.rect_mm.y)
+      ? cur
+      : best,
+  );
 }

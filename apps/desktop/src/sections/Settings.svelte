@@ -390,7 +390,7 @@
       type="button"
       class="primary sm"
       onclick={() => updater.checkNow()}
-      disabled={updater.status.kind === 'checking' || updater.status.kind === 'downloading'}
+      disabled={updater.status.kind === 'checking' || updater.status.kind === 'downloading' || updater.status.kind === 'installing'}
       data-testid="check-updates"
     >
       <Icon name="refresh" size={14} />
@@ -447,6 +447,11 @@
       </div>
       <div class="progress-track">
         <div class="progress-fill" style={`width:${pct}%`}></div>
+      </div>
+    {:else if updater.status.kind === 'installing'}
+      <div class="row">
+        <Icon name="update" size={15} />
+        <strong>{t.updates.installing.replace('{version}', updater.status.version)}</strong>
       </div>
     {:else if updater.status.kind === 'ready'}
       {@const ready = updater.status}

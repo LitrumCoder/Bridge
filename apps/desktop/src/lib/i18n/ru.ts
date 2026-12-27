@@ -120,6 +120,7 @@ export const ru = {
     widthMm: 'Ширина (мм)',
     heightMm: 'Высота (мм)',
     applySize: 'Применить размер',
+    swapOrientation: 'Повернуть 90°',
     sourceOnly: 'только источник',
   },
   files: {
@@ -283,6 +284,7 @@ export const ru = {
     upToDate: 'Установлена актуальная версия',
     downloading: 'Загрузка обновления',
     ready: 'Готово обновление',
+    installing: 'Обновляю Bridge до v{version} и перезапускаю…',
     whatsNew: 'Что нового в v{version}',
     installAndRestart: 'Установить и перезапустить',
     skipVersion: 'Пропустить версию',

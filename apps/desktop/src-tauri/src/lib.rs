@@ -425,7 +425,7 @@ async fn install_update(
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    updater.install_with_options(silent.unwrap_or(false))?;
+    updater.install_with_options(Some(&app), silent.unwrap_or(true))?;
     app.exit(0);
     Ok(())
 }

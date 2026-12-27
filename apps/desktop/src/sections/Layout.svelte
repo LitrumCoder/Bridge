@@ -3,7 +3,7 @@
   import SkyArt from '../components/SkyArt.svelte';
   import { base32, sameId } from '../lib/base32';
   import { daemon } from '../lib/daemon.svelte';
-  import { bounds, deviceBounds, devices, moveDevice, snap } from '../lib/layout';
+  import { bounds, devices, labelScreen, moveDevice, snap } from '../lib/layout';
   import { settings } from '../lib/settings.svelte';
   import type { DeviceId, ScreenPlacement } from '../lib/types';
 
@@ -57,6 +57,15 @@
     );
     dirty = true;
     saved = false;
+  }
+
+  function swapOrientation() {
+    if (!selectedKey || widthMm < 20 || heightMm < 20) return;
+    const nextW = heightMm;
+    const nextH = widthMm;
+    widthMm = nextW;
+    heightMm = nextH;
+    applySize();
   }
 
   function point(e: PointerEvent) {
@@ -152,7 +161,8 @@
       </g>
 
       {#each devices(draft) as d (base32(d))}
-        {@const b = deviceBounds(draft, d)}
+        {@const myScreens = draft.filter((s) => sameId(s.device, d))}
+        {@const anchorScreen = labelScreen(draft, d)}
         {@const scale = Math.max(box.w, box.h)}
         <g
           class="device"
@@ -163,7 +173,9 @@
           tabindex="0"
           onpointerdown={(e) => down(e, d)}
         >
-          {#each draft.filter((s) => sameId(s.device, d)) as s (s.screen)}
+          {#each myScreens as s, idx (s.screen)}
+            {@const resSize = Math.max(10, Math.min(scale / 46, s.rect_mm.w / 6.2, s.rect_mm.h / 4.2))}
+            {@const dimSize = Math.max(8, Math.min(scale / 58, s.rect_mm.w / 7.8, s.rect_mm.h / 5.2))}
             <rect
               x={s.rect_mm.x}
               y={s.rect_mm.y}
@@ -177,31 +189,44 @@
               onclick={() => selectScreen(s)}
               onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectScreen(s)}
             />
+            {#if myScreens.length > 1}
+              <text
+                x={s.rect_mm.x + s.rect_mm.w - Math.max(10, resSize * 0.6)}
+                y={s.rect_mm.y + Math.max(14, resSize * 0.9)}
+                class="screen-idx"
+                font-size={dimSize}
+              >
+                #{idx + 1}
+              </text>
+            {/if}
             <text
               x={s.rect_mm.x + s.rect_mm.w / 2}
               y={s.rect_mm.y + s.rect_mm.h * 0.56}
               class="res"
-              font-size={scale / 46}
+              font-size={resSize}
             >
               {s.px_width}×{s.px_height}
             </text>
             <text
               x={s.rect_mm.x + s.rect_mm.w / 2}
-              y={s.rect_mm.y + s.rect_mm.h * 0.56 + scale / 28}
+              y={s.rect_mm.y + s.rect_mm.h * 0.56 + resSize * 1.25}
               class="dims"
-              font-size={scale / 58}
+              font-size={dimSize}
             >
               {Math.round(s.rect_mm.w)}×{Math.round(s.rect_mm.h)} {t.common.mmUnit}
             </text>
           {/each}
-          <text
-            x={b.x + Math.max(10, scale * 0.014)}
-            y={b.y + Math.max(16, scale * 0.025)}
-            class="name"
-            font-size={scale / 38}
-          >
-            {daemon.nameOf(d)}{me && sameId(d, me) && sourceOnly ? ` (${t.layout.sourceOnly})` : ''}
-          </text>
+          {#if anchorScreen}
+            {@const nameSize = Math.max(11, Math.min(scale / 38, anchorScreen.rect_mm.w / 8.5, anchorScreen.rect_mm.h / 4.8))}
+            <text
+              x={anchorScreen.rect_mm.x + Math.max(10, nameSize * 0.65)}
+              y={anchorScreen.rect_mm.y + Math.max(16, nameSize * 0.95)}
+              class="name"
+              font-size={nameSize}
+            >
+              {daemon.nameOf(d)}{me && sameId(d, me) && sourceOnly ? ` (${t.layout.sourceOnly})` : ''}
+            </text>
+          {/if}
         </g>
       {/each}
     </svg>
@@ -218,7 +243,8 @@
         {t.layout.heightMm}
         <input type="number" min="20" max="5000" bind:value={heightMm} style="width:92px" />
       </label>
-      <button type="button" onclick={applySize}>{t.layout.applySize}</button>
+      <button type="button" onclick={applySize} data-testid="apply-screen-size">{t.layout.applySize}</button>
+      <button type="button" onclick={swapOrientation} data-testid="swap-orientation">{t.layout.swapOrientation}</button>
     </div>
   {/if}
 
@@ -307,6 +333,13 @@
 
   .device text.dims {
     fill: var(--muted);
+    font-family: var(--font-mono);
+  }
+
+  .device text.screen-idx {
+    text-anchor: end;
+    fill: var(--muted);
+    font-weight: 700;
     font-family: var(--font-mono);
   }
 </style>

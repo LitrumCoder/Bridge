@@ -35,14 +35,55 @@ const MAX_SIGNATURE_BYTES: usize = 1024;
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(200);
 
-/// Injection-free silent NSIS upgrade + safe relaunch script: paths are passed strictly
-/// via environment variables (`BRIDGE_INSTALLER_PATH`, `BRIDGE_RELAUNCH_EXE`).
+/// Injection-free seamless in-place NSIS upgrade + icon cache refresh + safe relaunch script:
+/// paths and PID are passed strictly via environment variables (`BRIDGE_INSTALLER_PATH`,
+/// `BRIDGE_RELAUNCH_EXE`, `BRIDGE_INSTALL_DIR`, `BRIDGE_PARENT_PID`).
 #[cfg(any(windows, test))]
 const SILENT_NSIS_RELAUNCH_SCRIPT: &str = "\
 $inst = $env:BRIDGE_INSTALLER_PATH; \
 $app = $env:BRIDGE_RELAUNCH_EXE; \
+$dir = $env:BRIDGE_INSTALL_DIR; \
+$ppid = 0; [void][int]::TryParse($env:BRIDGE_PARENT_PID, [ref]$ppid); \
+if ($ppid -gt 0) { \
+  $deadline = (Get-Date).AddSeconds(10); \
+  while ((Get-Date) -lt $deadline) { \
+    if (-not (Get-Process -Id $ppid -ErrorAction SilentlyContinue)) { break }; \
+    Start-Sleep -Milliseconds 150 \
+  } \
+}; \
+if ($dir) { \
+  Get-Process -Name 'bridged' -ErrorAction SilentlyContinue | Where-Object { \
+    try { $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } \
+  } | Stop-Process -Force -ErrorAction SilentlyContinue; \
+  Start-Sleep -Milliseconds 250 \
+}; \
 if ($inst -and (Test-Path -LiteralPath $inst)) { \
-  Start-Process -FilePath $inst -ArgumentList '/S' -Wait -WindowStyle Hidden; \
+  $needAdmin = $false; \
+  if ($dir -and (Test-Path -LiteralPath $dir)) { \
+    try { \
+      $probe = Join-Path $dir ('.bridge-write-test-' + $PID); \
+      [System.IO.File]::WriteAllText($probe, ''); \
+      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue \
+    } catch { $needAdmin = $true } \
+  }; \
+  $scope = if ($needAdmin) { '/ALLUSERS' } else { '/CURRENTUSER' }; \
+  $argStr = if ($dir) { \"/S /UPDATE $scope /D=$dir\" } else { \"/S /UPDATE $scope\" }; \
+  $ok = $false; \
+  try { \
+    $p = if ($needAdmin) { \
+      Start-Process -FilePath $inst -ArgumentList $argStr -Verb RunAs -Wait -PassThru \
+    } else { \
+      Start-Process -FilePath $inst -ArgumentList $argStr -Wait -WindowStyle Hidden -PassThru \
+    }; \
+    if ($p -and $p.ExitCode -eq 0) { $ok = $true } \
+  } catch { $ok = $false }; \
+  if ($ok) { \
+    try { \
+      $sig = '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int e, uint f, IntPtr i1, IntPtr i2);'; \
+      $sh = Add-Type -MemberDefinition $sig -Name 'BridgeShellIconRefresh' -Namespace 'BridgeUpd' -PassThru -ErrorAction SilentlyContinue; \
+      if ($sh) { $sh::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) } \
+    } catch {} \
+  }; \
   if ($app -and (Test-Path -LiteralPath $app)) { \
     Start-Process -FilePath $app \
   } \
@@ -83,6 +124,9 @@ pub enum UpdateState {
         sha256: String,
         notes: String,
         html_url: String,
+    },
+    Installing {
+        version: String,
     },
     Error {
         message: String,
@@ -824,17 +868,22 @@ impl Updater {
 
     #[allow(dead_code)]
     pub fn install(&self) -> Result<(), String> {
-        self.install_with_options(false)
+        self.install_with_options(None, true)
     }
 
-    pub fn install_with_options(&self, silent: bool) -> Result<(), String> {
-        let (file_path, asset, expected_sha) = match self.status() {
+    pub fn install_with_options(
+        &self,
+        app: Option<&AppHandle>,
+        silent: bool,
+    ) -> Result<(), String> {
+        let (version, file_path, asset, expected_sha) = match self.status() {
             UpdateState::Ready {
+                version,
                 file_path,
                 asset,
                 sha256,
                 ..
-            } => (PathBuf::from(file_path), asset, sha256),
+            } => (version, PathBuf::from(file_path), asset, sha256),
             _ => return Err("no downloaded update is ready to install".into()),
         };
         if !file_path.is_file() {
@@ -844,6 +893,7 @@ impl Updater {
         if actual_sha != expected_sha {
             return Err("cached update failed SHA-256 check before launch".into());
         }
+        self.set_state(app, UpdateState::Installing { version });
         launch_installer(&file_path, &asset, silent)
     }
 }
@@ -1396,11 +1446,15 @@ fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<
                 &encoded,
             ])
             .env("BRIDGE_INSTALLER_PATH", file_path)
+            .env("BRIDGE_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW);
             if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    c.env("BRIDGE_INSTALL_DIR", dir);
+                }
                 c.env("BRIDGE_RELAUNCH_EXE", exe);
             }
             c
@@ -1643,6 +1697,8 @@ mod tests {
         assert!(!content_range_matches("bytes 10-5/100", 10, Some(100)));
         let ps = windows_system32_path(&["WindowsPowerShell", "v1.0", "powershell.exe"]);
         assert!(ps.to_string_lossy().contains("System32"));
+        assert!(SILENT_NSIS_RELAUNCH_SCRIPT.contains("/S /UPDATE"));
+        assert!(SILENT_NSIS_RELAUNCH_SCRIPT.contains("SHChangeNotify"));
         assert!(!encode_powershell_utf16le_base64(SILENT_NSIS_RELAUNCH_SCRIPT).is_empty());
     }
 

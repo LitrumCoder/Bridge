@@ -20,7 +20,7 @@ class UpdaterStore {
   autoUpdate = $state(true);
   channel = $state<UpdateChannel>('stable');
   skippedVersion = $state<string | null>(null);
-  silentInstall = $state(false);
+  silentInstall = $state(true);
   version = $state('0.2.0');
   dismissedVersion = $state<string | null>(null);
   private unlisten: UnlistenFn | null = null;

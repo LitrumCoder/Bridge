@@ -122,6 +122,7 @@ export const en: Dict = {
     widthMm: 'Width (mm)',
     heightMm: 'Height (mm)',
     applySize: 'Apply size',
+    swapOrientation: 'Rotate 90°',
     sourceOnly: 'source only',
   },
   files: {
@@ -285,6 +286,7 @@ export const en: Dict = {
     upToDate: 'You are on the latest version',
     downloading: 'Downloading update',
     ready: 'Update ready to install',
+    installing: 'Updating Bridge to v{version} and restarting…',
     whatsNew: "What's new in v{version}",
     installAndRestart: 'Install & restart',
     skipVersion: 'Skip version',

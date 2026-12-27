@@ -65,20 +65,28 @@ impl ScreenInfo for X11Screens {
         monitors
             .iter()
             .enumerate()
-            .map(|(i, m)| LocalScreen {
-                id: i as u32,
-                px_w: u32::from(m.width.max(1)),
-                px_h: u32::from(m.height.max(1)),
-                origin_x: i32::from(m.x),
-                origin_y: i32::from(m.y),
-                // X11 has no per-monitor scale; toolkits scale on their own.
-                scale_permille: 1000,
-                size_mm: (m.width_in_millimeters > 0 && m.height_in_millimeters > 0).then(|| {
-                    (
-                        f64::from(m.width_in_millimeters),
-                        f64::from(m.height_in_millimeters),
-                    )
-                }),
+            .map(|(i, m)| {
+                let px_w = u32::from(m.width.max(1));
+                let px_h = u32::from(m.height.max(1));
+                LocalScreen {
+                    id: i as u32,
+                    px_w,
+                    px_h,
+                    origin_x: i32::from(m.x),
+                    origin_y: i32::from(m.y),
+                    // X11 has no per-monitor scale; toolkits scale on their own.
+                    scale_permille: 1000,
+                    size_mm: (m.width_in_millimeters > 0 && m.height_in_millimeters > 0).then(
+                        || {
+                            bridge_core::orient_size_mm(
+                                f64::from(m.width_in_millimeters),
+                                f64::from(m.height_in_millimeters),
+                                px_w,
+                                px_h,
+                            )
+                        },
+                    ),
+                }
             })
             .collect()
     }

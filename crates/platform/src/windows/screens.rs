@@ -194,14 +194,21 @@ fn enumerate() -> Vec<LocalScreen> {
     raw.sort_by_key(|m| (m.rect.left, m.rect.top));
     raw.into_iter()
         .enumerate()
-        .map(|(i, m)| LocalScreen {
-            id: i as u32,
-            px_w: (m.rect.right - m.rect.left).max(1) as u32,
-            px_h: (m.rect.bottom - m.rect.top).max(1) as u32,
-            origin_x: m.rect.left,
-            origin_y: m.rect.top,
-            scale_permille: m.dpi * 1000 / 96,
-            size_mm: m.size_mm,
+        .map(|(i, m)| {
+            let px_w = (m.rect.right - m.rect.left).max(1) as u32;
+            let px_h = (m.rect.bottom - m.rect.top).max(1) as u32;
+            let size_mm = m
+                .size_mm
+                .map(|(w, h)| bridge_core::orient_size_mm(w, h, px_w, px_h));
+            LocalScreen {
+                id: i as u32,
+                px_w,
+                px_h,
+                origin_x: m.rect.left,
+                origin_y: m.rect.top,
+                scale_permille: m.dpi * 1000 / 96,
+                size_mm,
+            }
         })
         .collect()
 }

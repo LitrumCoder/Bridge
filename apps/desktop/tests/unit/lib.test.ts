@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { base32, fingerprint, sameId } from '../../src/lib/base32';
 import { en } from '../../src/lib/i18n/en';
 import { ru } from '../../src/lib/i18n/ru';
-import { bounds, deviceBounds, devices, moveDevice, snap } from '../../src/lib/layout';
+import { bounds, deviceBounds, devices, labelScreen, moveDevice, snap } from '../../src/lib/layout';
 import { PLATFORMS, type PeerStatus, type ScreenPlacement } from '../../src/lib/types';
 import {
   compareVersions,
@@ -104,6 +104,20 @@ describe('layout', () => {
 
   it('leaves a device alone when nothing is near', () => {
     expect(snap(layout, B)).toBe(layout);
+  });
+
+  it('snaps to individual screens of a mixed horizontal + vertical multi-monitor device and anchors label on leftmost monitor', () => {
+    // Device A: horizontal monitor (y=100..400) + taller vertical monitor on the right (y=0..530).
+    const mixed = [
+      scr(A, 0, 0, 100, 597, 300),
+      scr(A, 1, 597, 0, 298, 530),
+      scr(B, 0, -354, 106, 350, 200),
+    ];
+    // Label must anchor on the leftmost monitor (y=100), not float in empty sky at y=0.
+    expect(labelScreen(mixed, A)?.screen).toBe(0);
+    // Device B sits 4 mm left of A[0] and 6 mm below A[0]'s top -> snaps cleanly to x=-350, y=100.
+    const snapped = snap(mixed, B);
+    expect(deviceBounds(snapped, B)).toMatchObject({ x: -350, y: 100 });
   });
 });
 

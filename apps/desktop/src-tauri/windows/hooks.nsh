@@ -9,6 +9,8 @@
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Bridge (Discovery UDP 47801)" dir=in action=allow protocol=UDP localport=47801 profile=private enable=yes'
   IfFileExists "$INSTDIR\bridged.exe" 0 +2
     nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Bridge Daemon (Private)" dir=in action=allow program="$INSTDIR\bridged.exe" profile=private enable=yes'
+  ; Flush Windows Explorer / Taskbar icon cache so updated app icons appear immediately.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

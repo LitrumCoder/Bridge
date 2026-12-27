@@ -98,6 +98,7 @@ struct GithubReleaseAsset {
 #[derive(Clone, Debug)]
 pub(crate) struct UpdateOptions {
     pub(crate) download: bool,
+    pub(crate) install: bool,
     pub(crate) channel: Channel,
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) manifest_url: Option<String>,
@@ -151,6 +152,13 @@ pub(crate) async fn run_cli_update(opts: UpdateOptions) -> Result<(), String> {
     )
     .await?;
 
+    if opts.install
+        && outcome.update_available
+        && let Some(path) = &outcome.downloaded_path
+    {
+        apply_downloaded_installer(path)?;
+    }
+
     if opts.as_json {
         println!(
             "{}",
@@ -158,6 +166,7 @@ pub(crate) async fn run_cli_update(opts: UpdateOptions) -> Result<(), String> {
                 "current_version": outcome.current_version,
                 "remote_version": outcome.remote_version,
                 "update_available": outcome.update_available,
+                "installed": opts.install && outcome.update_available && outcome.downloaded_path.is_some(),
                 "channel": outcome.channel,
                 "asset": outcome.asset_name,
                 "downloaded_path": outcome.downloaded_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
@@ -181,6 +190,9 @@ pub(crate) async fn run_cli_update(opts: UpdateOptions) -> Result<(), String> {
         if let Some(sha) = &outcome.sha256 {
             println!("SHA-256 verified: {sha}");
         }
+        if opts.install {
+            println!("In-place update started; Bridge will relaunch automatically.");
+        }
     } else {
         println!(
             "Update available: {} -> {} (channel: {})",
@@ -192,9 +204,159 @@ pub(crate) async fn run_cli_update(opts: UpdateOptions) -> Result<(), String> {
         if !outcome.html_url.is_empty() {
             println!("Release: {}", outcome.html_url);
         }
-        println!("Run `bridge update --download` to fetch and verify the installer.");
+        println!("Run `bridge update --install` to download, verify, and update in place.");
     }
     Ok(())
+}
+
+fn apply_downloaded_installer(file_path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let root = std::env::var_os("SystemRoot")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let ps_exe = root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+
+        // Locate existing desktop installation directory so NSIS updates strictly in place.
+        let install_app = [
+            std::env::var_os("ProgramFiles")
+                .map(|p| PathBuf::from(p).join("Bridge").join("bridge-app.exe")),
+            std::env::var_os("LOCALAPPDATA")
+                .map(|p| PathBuf::from(p).join("Bridge").join("bridge-app.exe")),
+            std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("bridge-app.exe"))),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file());
+
+        let script = "\
+$inst = $env:BRIDGE_INSTALLER_PATH; \
+$app = $env:BRIDGE_RELAUNCH_EXE; \
+$dir = $env:BRIDGE_INSTALL_DIR; \
+Get-Process -Name 'bridge-app','bridged' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; \
+Start-Sleep -Milliseconds 350; \
+if ($inst -and (Test-Path -LiteralPath $inst)) { \
+  $needAdmin = $false; \
+  if ($dir -and (Test-Path -LiteralPath $dir)) { \
+    try { \
+      $probe = Join-Path $dir ('.bridge-write-test-' + $PID); \
+      [System.IO.File]::WriteAllText($probe, ''); \
+      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue \
+    } catch { $needAdmin = $true } \
+  }; \
+  $scope = if ($needAdmin) { '/ALLUSERS' } else { '/CURRENTUSER' }; \
+  $argStr = if ($dir) { \"/S /UPDATE $scope /D=$dir\" } else { \"/S /UPDATE $scope\" }; \
+  if ($needAdmin) { \
+    Start-Process -FilePath $inst -ArgumentList $argStr -Verb RunAs -Wait \
+  } else { \
+    Start-Process -FilePath $inst -ArgumentList $argStr -Wait -WindowStyle Hidden \
+  }; \
+  try { \
+    $sig = '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int e, uint f, IntPtr i1, IntPtr i2);'; \
+    $sh = Add-Type -MemberDefinition $sig -Name 'BridgeCliIconRefresh' -Namespace 'BridgeUpd' -PassThru -ErrorAction SilentlyContinue; \
+    if ($sh) { $sh::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) } \
+  } catch {}; \
+  if ($app -and (Test-Path -LiteralPath $app)) { Start-Process -FilePath $app } \
+}";
+        let encoded = encode_ps_utf16le_base64(script);
+        let mut cmd = Command::new(ps_exe);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .env("BRIDGE_INSTALLER_PATH", file_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+        if let Some(app) = install_app {
+            if let Some(dir) = app.parent() {
+                cmd.env("BRIDGE_INSTALL_DIR", dir);
+            }
+            cmd.env("BRIDGE_RELAUNCH_EXE", app);
+        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("cannot start silent Windows installer: {e}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        Command::new("open")
+            .arg("--")
+            .arg(file_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("cannot open installer: {e}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::process::{Command, Stdio};
+        Command::new("xdg-open")
+            .arg(file_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("cannot open package: {e}"))
+    }
+}
+
+#[cfg(windows)]
+fn encode_ps_utf16le_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut data = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        data.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 pub(crate) async fn execute_update(

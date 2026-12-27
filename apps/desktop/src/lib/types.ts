@@ -292,6 +292,7 @@ export type UpdateState =
       notes: string;
       html_url: string;
     }
+  | { kind: 'installing'; version: string }
   | { kind: 'error'; message: string };
 
 export interface PlatformCaps {
