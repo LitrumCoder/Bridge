@@ -120,6 +120,7 @@ describe('App', () => {
     expect(screen.getByText('render-box')).toBeTruthy();
     expect(screen.getByTestId('cloud-map')).toBeTruthy();
     expect(screen.getByTestId('outdated-peers-banner')).toBeTruthy();
+    expect(screen.getByTestId('cursor-here-badge').textContent?.trim()).toBe('Cursor here');
     await waitFor(() => expect(screen.getByTestId('cursor').textContent).toContain('laptop'));
   });
 
@@ -303,6 +304,7 @@ describe('App', () => {
       return els;
     });
     await fireEvent.click(rects[0]!);
+    expect((screen.getByTestId('save-layout') as HTMLButtonElement).disabled).toBe(true);
     const wInput = await screen.findByLabelText('Width (mm)');
     await fireEvent.input(wInput, { target: { value: '620' } });
     await fireEvent.click(screen.getByText('Apply size'));

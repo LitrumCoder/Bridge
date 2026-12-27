@@ -16,7 +16,13 @@
   let widthMm = $state(0);
   let heightMm = $state(0);
   let svg: SVGSVGElement | undefined = $state();
-  let drag: { device: DeviceId; start: { x: number; y: number }; base: ScreenPlacement[] } | null = null;
+  let drag: {
+    device: DeviceId;
+    start: { x: number; y: number };
+    clientStart: { x: number; y: number };
+    base: ScreenPlacement[];
+    moved: boolean;
+  } | null = null;
 
   $effect(() => {
     const l = daemon.status?.layout;
@@ -62,19 +68,33 @@
 
   function down(e: PointerEvent, device: DeviceId) {
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    drag = { device, start: point(e), base: draft };
+    drag = {
+      device,
+      start: point(e),
+      clientStart: { x: e.clientX, y: e.clientY },
+      base: draft,
+      moved: false,
+    };
   }
 
   function move(e: PointerEvent) {
     if (!drag) return;
+    if (!drag.moved) {
+      const dist = Math.hypot(e.clientX - drag.clientStart.x, e.clientY - drag.clientStart.y);
+      if (dist <= 3) return;
+      drag.moved = true;
+    }
     const p = point(e);
     draft = moveDevice(drag.base, drag.device, p.x - drag.start.x, p.y - drag.start.y);
   }
 
   function up() {
     if (!drag) return;
-    draft = snap(draft, drag.device);
+    const didMove = drag.moved;
+    const movedDevice = drag.device;
     drag = null;
+    if (!didMove) return;
+    draft = snap(draft, movedDevice);
     dirty = true;
     saved = false;
   }
@@ -250,6 +270,17 @@
     fill: var(--screen-paused);
     opacity: 0.65;
     stroke-dasharray: 6 4;
+  }
+
+  .device:focus,
+  .device rect:focus {
+    outline: none;
+  }
+
+  .device:focus-visible,
+  .device rect:focus-visible {
+    outline: 2.5px solid var(--honey);
+    outline-offset: 2px;
   }
 
   .device rect.selected {

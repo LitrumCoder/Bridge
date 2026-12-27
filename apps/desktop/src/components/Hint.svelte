@@ -10,9 +10,20 @@
 
   let { term }: Props = $props();
   let open = $state(false);
+  let alignRight = $state(false);
+  let placeBelow = $state(false);
   let wrap: HTMLSpanElement | undefined = $state();
 
   const content = $derived(settings.t.hints[term]);
+
+  function toggle() {
+    if (!open && wrap && typeof window !== 'undefined') {
+      const rect = wrap.getBoundingClientRect();
+      alignRight = rect.left + 265 > window.innerWidth - 16;
+      placeBelow = rect.top < 165;
+    }
+    open = !open;
+  }
 
   function onDocPointerDown(e: PointerEvent) {
     if (open && wrap && !wrap.contains(e.target as Node)) {
@@ -52,12 +63,19 @@
     aria-expanded={open}
     aria-haspopup="dialog"
     data-testid={`hint-btn-${term}`}
-    onclick={() => (open = !open)}
+    onclick={toggle}
   >
     ?
   </button>
   {#if open}
-    <div class="bubble" role="dialog" aria-label={content.title} data-testid={`hint-bubble-${term}`}>
+    <div
+      class="bubble"
+      class:align-right={alignRight}
+      class:place-below={placeBelow}
+      role="dialog"
+      aria-label={content.title}
+      data-testid={`hint-bubble-${term}`}
+    >
       <div class="bubble-head">
         <span class="bubble-title">{content.title}</span>
         <button
@@ -70,9 +88,18 @@
         </button>
       </div>
       <p class="bubble-body">{content.body}</p>
-      <svg class="bubble-tail" width="18" height="12" viewBox="0 0 18 12" fill="none" aria-hidden="true">
-        <path d="M2 0L8.5 10.5L15 0" fill="#FFFDF8" stroke="#16120F" stroke-width="1.6" stroke-linejoin="round" />
-        <path d="M1 0H16" stroke="#FFFDF8" stroke-width="2.2" />
+      <svg
+        class="bubble-tail"
+        class:tail-right={alignRight}
+        class:tail-top={placeBelow}
+        width="18"
+        height="12"
+        viewBox="0 0 18 12"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path d="M2 0L8.5 10.5L15 0" fill="#FFFDF8" stroke="#16120F" stroke-width="1.75" stroke-linejoin="round" />
+        <path d="M0.5 0H16.5" stroke="#FFFDF8" stroke-width="3" />
       </svg>
     </div>
   {/if}
@@ -101,9 +128,24 @@
     line-height: 1;
   }
 
+  :global(:root[data-theme='dark']) .hint-trigger {
+    background: #273751;
+    border-color: #6783aa;
+    color: #f7c927;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .hint-trigger {
+      background: #273751;
+      border-color: #6783aa;
+      color: #f7c927;
+    }
+  }
+
   .hint-trigger:hover {
     background: var(--honey);
     color: #16120f;
+    border-color: #16120f;
   }
 
   .bubble {
@@ -118,10 +160,20 @@
     border: 1.75px solid #16120f;
     border-radius: 16px;
     padding: 11px 13px;
-    box-shadow: 3px 3px 0 #16120f;
+    filter: drop-shadow(3px 3px 0 #16120f);
     text-align: left;
     font-weight: 400;
     white-space: normal;
+  }
+
+  .bubble.align-right {
+    left: auto;
+    right: -14px;
+  }
+
+  .bubble.place-below {
+    bottom: auto;
+    top: calc(100% + 12px);
   }
 
   .bubble-head {
@@ -173,5 +225,16 @@
     left: 19px;
     top: calc(100% - 1px);
     pointer-events: none;
+  }
+
+  .bubble-tail.tail-right {
+    left: auto;
+    right: 15px;
+  }
+
+  .bubble-tail.tail-top {
+    top: auto;
+    bottom: calc(100% - 1px);
+    transform: scaleY(-1);
   }
 </style>

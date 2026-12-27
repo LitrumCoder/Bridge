@@ -15,7 +15,7 @@
     height={Math.round(width * 0.56)}
     viewBox="0 0 180 100"
     fill="none"
-    class={className}
+    class={`sky-art ${className}`}
     aria-hidden="true"
   >
     <path
@@ -25,6 +25,7 @@
       transform="translate(3 4)"
     />
     <path
+      class="empty-cloud-body"
       d="M34 78H146C159 78 168 69 168 58C168 48 160 40 149 39C145 23 130 13 113 13C99 13 87 21 81 32C76 28 70 26 63 26C48 26 36 37 35 51C25 53 18 60 18 68C18 74 25 78 34 78Z"
       fill="var(--panel)"
       stroke="var(--line)"
@@ -37,6 +38,7 @@
     />
     <!-- Dashed bee trail -->
     <path
+      class="bee-trail"
       d="M26 34C38 22 58 22 72 30"
       stroke="var(--line)"
       stroke-width="1.6"
@@ -58,10 +60,11 @@
     height={Math.round(width * 0.52)}
     viewBox="0 0 140 72"
     fill="none"
-    class={className}
+    class={`sky-art ${className}`}
     aria-hidden="true"
   >
     <path
+      class="puff-body"
       d="M24 60H116C126 60 134 53 134 44C134 36 127 29 118 28C115 16 103 8 89 8C77 8 67 14 62 23C58 20 53 19 47 19C35 19 26 28 25 39C16 40 10 46 10 52C10 57 16 60 24 60Z"
       fill="var(--panel)"
     />
@@ -77,3 +80,33 @@
     />
   </svg>
 {/if}
+
+<style>
+  :global(:root[data-theme='dark']) .empty-cloud-body {
+    fill: #24334b;
+    stroke: #607ca3;
+  }
+
+  :global(:root[data-theme='dark']) .bee-trail {
+    stroke: #e8a87c;
+  }
+
+  :global(:root[data-theme='dark']) .puff-body {
+    fill: #233249;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .empty-cloud-body {
+      fill: #24334b;
+      stroke: #607ca3;
+    }
+
+    :global(:root:not([data-theme='light'])) .bee-trail {
+      stroke: #e8a87c;
+    }
+
+    :global(:root:not([data-theme='light'])) .puff-body {
+      fill: #233249;
+    }
+  }
+</style>

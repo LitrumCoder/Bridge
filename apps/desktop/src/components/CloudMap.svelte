@@ -65,9 +65,19 @@
   </div>
 
   <div class="sky-stage">
-    <!-- Subtle sunlit decorative SVG clouds -->
-    <div class="deco-cloud c1"><SkyArt width={118} /></div>
-    <div class="deco-cloud c2"><SkyArt width={92} /></div>
+    <!-- Subtle twilight stars visible only in Dusk Hive dark mode -->
+    <svg class="dusk-stars" viewBox="0 0 800 240" preserveAspectRatio="none" aria-hidden="true">
+      <circle cx="88" cy="36" r="1.8" fill="#FFF8E7" opacity="0.65" />
+      <circle cx="242" cy="24" r="1.3" fill="#F7C927" opacity="0.7" />
+      <circle cx="420" cy="42" r="2" fill="#FFF8E7" opacity="0.55" />
+      <circle cx="576" cy="22" r="1.5" fill="#E8A87C" opacity="0.65" />
+      <circle cx="718" cy="48" r="1.8" fill="#FFF8E7" opacity="0.6" />
+      <circle cx="145" cy="188" r="1.4" fill="#F7C927" opacity="0.5" />
+      <circle cx="640" cy="196" r="1.6" fill="#FFF8E7" opacity="0.5" />
+    </svg>
+    <!-- Subtle sunlit decorative SVG clouds positioned in open sky gaps -->
+    <div class="deco-cloud c1"><SkyArt width={108} /></div>
+    <div class="deco-cloud c2"><SkyArt width={88} /></div>
     <div class="deco-cloud c3"><SkyArt width={104} /></div>
 
     {#if peers.length === 0}
@@ -131,7 +141,7 @@
             <span class="node-title">{peer.name} · {platformLabel(peer.platform)}</span>
             <span class="node-chips">
               {#if active}
-                <span class="mini-chip honey" title={t.cursor.on}>
+                <span class="mini-chip honey" title={t.devices.cursorHereBadge}>
                   <Icon name="bee" size={12} />
                 </span>
               {/if}
@@ -192,25 +202,44 @@
     overflow: hidden;
   }
 
+  .dusk-stars {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  :global(:root[data-theme='dark']) .dusk-stars {
+    opacity: 1;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .dusk-stars {
+      opacity: 1;
+    }
+  }
+
   .deco-cloud {
     position: absolute;
     pointer-events: none;
-    opacity: 0.85;
+    opacity: 0.88;
   }
 
   .deco-cloud.c1 {
-    top: 8px;
-    left: 6%;
+    top: 6px;
+    left: 36%;
   }
 
   .deco-cloud.c2 {
-    top: 14px;
-    right: 8%;
+    top: 108px;
+    right: 3%;
   }
 
   .deco-cloud.c3 {
     bottom: 6px;
-    left: 36%;
+    left: 5%;
   }
 
   .arcs {
@@ -283,7 +312,7 @@
 
   .map-node.cursor-here {
     border-width: 2px;
-    box-shadow: 0 0 0 3px var(--honey), var(--shadow-md);
+    box-shadow: 0 0 0 2.5px var(--honey), 5px 5px 0 var(--ink-shadow);
   }
 
   .map-node.paused {

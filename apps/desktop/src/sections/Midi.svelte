@@ -49,9 +49,10 @@
   <div class="card row" data-testid="midi-jitter">
     <label class="jitter-label">
       <strong>{t.midi.jitterBuffer}:</strong>
-      <span class="pill honey mono">{cfg.midi_buffer_ms} ms</span>
+      <span class="pill honey mono">{cfg.midi_buffer_ms} {t.midi.jitterUnit}</span>
       <input
         type="range"
+        class="jitter-slider"
         min="0"
         max="20"
         value={cfg.midi_buffer_ms}
@@ -98,7 +99,7 @@
       <thead>
         <tr>
           <th>{t.midi.port}</th>
-          <th></th>
+          <th>{t.midi.direction}</th>
           <th>{t.midi.events}</th>
           <th>{t.midi.late}</th>
           <th>{t.midi.latency}</th>
@@ -125,6 +126,10 @@
 <style>
   .jitter-label {
     gap: 10px;
+  }
+
+  .jitter-slider {
+    width: 200px;
   }
 
   .adaptive-check {
