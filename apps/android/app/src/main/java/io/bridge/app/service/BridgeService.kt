@@ -1,5 +1,6 @@
 package io.bridge.app.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,15 +14,24 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.format.Formatter
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -29,19 +39,25 @@ import io.bridge.app.R
 import io.bridge.app.bridge.BridgePreferences
 import io.bridge.app.bridge.BridgeRuntime
 import io.bridge.app.model.BridgeEvent
+import io.bridge.app.model.UiAndroidControlEvent
 import io.bridge.app.model.UiIncomingOffer
+import io.bridge.app.model.UiMediaAction
 import io.bridge.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 class BridgeService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var eventJob: Job? = null
+    private var telemetryJob: Job? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var receiverRegistered = false
@@ -72,16 +88,19 @@ class BridgeService : Service() {
         registerNetworkMonitor()
         registerTransferReceiver()
         observeNodeEvents()
+        startTelemetryReporter()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         BridgeRuntime.ensureStarted(this)
         updateServiceNotification()
+        pushLocalTelemetryNow()
         return START_STICKY
     }
 
     override fun onDestroy() {
         eventJob?.cancel()
+        telemetryJob?.cancel()
         if (receiverRegistered) {
             runCatching { unregisterReceiver(actionReceiver) }
             receiverRegistered = false
@@ -118,8 +137,14 @@ class BridgeService : Service() {
             getString(R.string.notif_channel_transfers),
             NotificationManager.IMPORTANCE_HIGH,
         )
+        val controlChannel = NotificationChannel(
+            CHANNEL_CONTROL,
+            getString(R.string.notif_channel_control),
+            NotificationManager.IMPORTANCE_HIGH,
+        )
         nm.createNotificationChannel(serviceChannel)
         nm.createNotificationChannel(transferChannel)
+        nm.createNotificationChannel(controlChannel)
     }
 
     private fun buildServiceNotification(): Notification {
@@ -162,18 +187,21 @@ class BridgeService : Service() {
                 BridgeRuntime.ffiClient.setNetworkFingerprint(
                     NetworkFingerprintHelper.currentIdentity(cm),
                 )
+                pushLocalTelemetryNow()
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 BridgeRuntime.ffiClient.setNetworkFingerprint(
                     NetworkFingerprintHelper.currentIdentity(cm),
                 )
+                pushLocalTelemetryNow()
             }
 
             override fun onLost(network: Network) {
                 BridgeRuntime.ffiClient.setNetworkFingerprint(
                     NetworkFingerprintHelper.currentIdentity(cm),
                 )
+                pushLocalTelemetryNow()
             }
         }
         networkCallback = cb
@@ -192,6 +220,68 @@ class BridgeService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         receiverRegistered = true
+    }
+
+    private fun startTelemetryReporter() {
+        telemetryJob?.cancel()
+        telemetryJob = serviceScope.launch {
+            while (isActive) {
+                pushLocalTelemetryNow()
+                delay(TELEMETRY_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun pushLocalTelemetryNow() {
+        runCatching {
+            val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val batteryPercent = if (level >= 0 && scale > 0) {
+                ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+            } else {
+                null
+            }
+            val batteryStatus = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+                batteryStatus == BatteryManager.BATTERY_STATUS_FULL
+
+            val am = getSystemService(AudioManager::class.java)
+            val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+            val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+            val volumePercent = if (maxVol > 0) {
+                ((curVol * 100f) / maxVol.toFloat()).roundToInt().coerceIn(0, 100)
+            } else {
+                null
+            }
+            val muted = am?.isStreamMute(AudioManager.STREAM_MUSIC) ?: false
+
+            val km = getSystemService(KeyguardManager::class.java)
+            val locked = km?.isKeyguardLocked
+
+            val activeNetwork = activeTransportName()
+
+            BridgeRuntime.ffiClient.updateLocalTelemetry(
+                batteryPercent = batteryPercent,
+                batteryCharging = charging,
+                volume = volumePercent,
+                muted = muted,
+                screenLocked = locked,
+                activeNetwork = activeNetwork,
+            )
+        }
+    }
+
+    private fun activeTransportName(): String? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        val active = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(active) ?: return null
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+            else -> null
+        }
     }
 
     private fun observeNodeEvents() {
@@ -216,10 +306,138 @@ class BridgeService : Service() {
                         }
                     }
 
+                    is BridgeEvent.ControlCommand -> handleIncomingControl(event.command)
+
                     else -> Unit
                 }
             }
         }
+    }
+
+    private fun handleIncomingControl(command: UiAndroidControlEvent) {
+        when (command) {
+            is UiAndroidControlEvent.SetVolume -> {
+                val am = getSystemService(AudioManager::class.java) ?: return
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                if (max > 0) {
+                    val target = ((command.percent.coerceIn(0, 100) / 100f) * max).roundToInt().coerceIn(0, max)
+                    runCatching {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    }
+                    pushLocalTelemetryNow()
+                }
+            }
+
+            is UiAndroidControlEvent.SetMute -> {
+                val am = getSystemService(AudioManager::class.java) ?: return
+                val direction = if (command.muted) {
+                    AudioManager.ADJUST_MUTE
+                } else {
+                    AudioManager.ADJUST_UNMUTE
+                }
+                runCatching {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+                }
+                pushLocalTelemetryNow()
+            }
+
+            is UiAndroidControlEvent.Media -> {
+                val am = getSystemService(AudioManager::class.java) ?: return
+                val keyCode = when (command.action) {
+                    UiMediaAction.PlayPause -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    UiMediaAction.Next -> KeyEvent.KEYCODE_MEDIA_NEXT
+                    UiMediaAction.Prev -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    UiMediaAction.Stop -> KeyEvent.KEYCODE_MEDIA_STOP
+                }
+                val now = SystemClock.uptimeMillis()
+                runCatching {
+                    am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+                    am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+                }
+            }
+
+            is UiAndroidControlEvent.OpenUrl -> handleOpenUrl(command.url)
+
+            UiAndroidControlEvent.Ping -> handlePing()
+
+            UiAndroidControlEvent.LockScreen -> {
+                showControlNotification(
+                    notifId = NOTIF_LOCK_ID,
+                    title = getString(R.string.notif_lock_title),
+                    body = getString(R.string.notif_lock_body),
+                    intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+            }
+        }
+    }
+
+    private fun handleOpenUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!BridgeRuntime.ffiClient.isValidOpenUrl(trimmed)) return
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https" || uri.host.isNullOrBlank()) return
+
+        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            startActivity(viewIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            showControlNotification(
+                notifId = NOTIF_URL_ID,
+                title = getString(R.string.notif_open_url_title),
+                body = getString(R.string.notif_open_url_body, trimmed),
+                intent = viewIntent,
+            )
+        }
+    }
+
+    private fun handlePing() {
+        runCatching {
+            val pattern = longArrayOf(0, 220, 120, 220, 120, 320)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(VibratorManager::class.java)
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Vibrator::class.java)
+                v?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            }
+        }
+        showControlNotification(
+            notifId = NOTIF_PING_ID,
+            title = getString(R.string.notif_ping_title),
+            body = getString(R.string.notif_ping_body),
+            intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+    }
+
+    private fun showControlNotification(
+        notifId: Int,
+        title: String,
+        body: String,
+        intent: Intent,
+    ) {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val pending = PendingIntent.getActivity(
+            this,
+            notifId,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL_CONTROL)
+            .setSmallIcon(R.drawable.ic_bridge_notif)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        nm.notify(notifId, notif)
     }
 
     private fun handleRemoteClipboardText(text: String) {
@@ -283,7 +501,12 @@ class BridgeService : Service() {
     companion object {
         private const val CHANNEL_SERVICE = "bridge_service"
         private const val CHANNEL_TRANSFERS = "bridge_transfers"
+        private const val CHANNEL_CONTROL = "bridge_control"
         private const val NOTIF_SERVICE_ID = 1001
+        private const val NOTIF_PING_ID = 1002
+        private const val NOTIF_LOCK_ID = 1003
+        private const val NOTIF_URL_ID = 1004
+        private const val TELEMETRY_INTERVAL_MS = 8_000L
         private const val ACTION_ACCEPT_TRANSFER = "io.bridge.app.ACCEPT_TRANSFER"
         private const val ACTION_DECLINE_TRANSFER = "io.bridge.app.DECLINE_TRANSFER"
         private const val EXTRA_TRANSFER_ID = "transfer_id"

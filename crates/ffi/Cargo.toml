@@ -22,6 +22,7 @@ bridge-core.workspace = true
 bridge-daemon.workspace = true
 bridge-discovery.workspace = true
 bridge-feature-clipboard.workspace = true
+bridge-feature-control.workspace = true
 bridge-feature-files.workspace = true
 bridge-ipc.workspace = true
 bridge-license.workspace = true

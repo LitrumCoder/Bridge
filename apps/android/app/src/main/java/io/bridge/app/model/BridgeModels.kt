@@ -1,5 +1,7 @@
 package io.bridge.app.model
 
+import io.bridge.app.ui.theme.BridgeThemeMode
+
 enum class AppTab {
     Devices,
     Touchpad,
@@ -15,6 +17,57 @@ enum class MouseButtonKind {
     Back,
     Forward,
 }
+
+enum class UiMediaAction {
+    PlayPause,
+    Next,
+    Prev,
+    Stop,
+}
+
+sealed interface UiControlCommand {
+    data class SetVolume(val percent: Int) : UiControlCommand
+    data class SetMute(val muted: Boolean) : UiControlCommand
+    data class Media(val action: UiMediaAction) : UiControlCommand
+    data object LockScreen : UiControlCommand
+    data object Sleep : UiControlCommand
+    data object DisplayOff : UiControlCommand
+    data class OpenUrl(val url: String) : UiControlCommand
+    data object PingDevice : UiControlCommand
+    data object Pause : UiControlCommand
+    data object Resume : UiControlCommand
+}
+
+data class UiControlResult(
+    val ok: Boolean,
+    val message: String,
+)
+
+sealed interface UiAndroidControlEvent {
+    data class SetVolume(val percent: Int) : UiAndroidControlEvent
+    data class SetMute(val muted: Boolean) : UiAndroidControlEvent
+    data class Media(val action: UiMediaAction) : UiAndroidControlEvent
+    data class OpenUrl(val url: String) : UiAndroidControlEvent
+    data object Ping : UiAndroidControlEvent
+    data object LockScreen : UiAndroidControlEvent
+}
+
+data class UiPeerTelemetry(
+    val batteryPercent: Int? = null,
+    val batteryCharging: Boolean = false,
+    val volume: Int? = null,
+    val muted: Boolean = false,
+    val screenLocked: Boolean? = null,
+    val activeNetwork: String? = null,
+    val appVersion: String = "",
+    val canVolume: Boolean = false,
+    val canMedia: Boolean = false,
+    val canLock: Boolean = false,
+    val canSleep: Boolean = false,
+    val canDisplayOff: Boolean = false,
+    val canOpenUrl: Boolean = false,
+    val canPing: Boolean = false,
+)
 
 data class UiStatus(
     val deviceId: String = "",
@@ -36,6 +89,9 @@ data class UiPeer(
     val rttUs: Long?,
     val lastSeen: Long?,
     val addrs: List<String>,
+    val appVersion: String? = null,
+    val macAddrs: List<String> = emptyList(),
+    val telemetry: UiPeerTelemetry? = null,
 )
 
 data class UiNearby(
@@ -50,6 +106,17 @@ data class UiNearby(
 data class UiPairingInvite(
     val code: String,
     val qrUri: String,
+    val expiresSecs: Long,
+)
+
+data class UiIncomingPairRequest(
+    val deviceId: String,
+    val fingerprint: String,
+    val sas: String,
+    val name: String,
+    val platform: String,
+    val addr: String?,
+    val receivedAt: Long,
     val expiresSecs: Long,
 )
 
@@ -87,6 +154,41 @@ data class UiProfile(
     val current: Boolean,
 )
 
+data class UiLicenseStatus(
+    val tier: String = "trial",
+    val active: Boolean = true,
+    val holder: String? = null,
+    val licenseId: String? = null,
+    val expiresAt: Long? = null,
+    val trialDaysLeft: Int = 14,
+    val maxDevices: Int = 0,
+    val fleetControlEnabled: Boolean = true,
+    val advancedMidiEnabled: Boolean = true,
+    val expired: Boolean = false,
+)
+
+data class UiDiagnosticIssue(
+    val code: String,
+    val severity: String,
+    val title: String,
+    val detail: String,
+    val recommendation: String,
+    val autoFixable: Boolean,
+)
+
+data class UiNetworkDiagnosis(
+    val os: String = "android",
+    val selectedLanIp: String? = null,
+    val advertisedAddrs: List<String> = emptyList(),
+    val vpnDefaultRoute: Boolean = false,
+    val vpnAdapterNames: List<String> = emptyList(),
+    val mdnsActive: Boolean = false,
+    val udpBeaconActive: Boolean = false,
+    val udpBeaconPort: Int = 47801,
+    val quicPort: Int = 47800,
+    val issues: List<UiDiagnosticIssue> = emptyList(),
+)
+
 sealed interface BridgeEvent {
     data object PeersChanged : BridgeEvent
     data object NearbyChanged : BridgeEvent
@@ -94,6 +196,7 @@ sealed interface BridgeEvent {
     data class Paired(val deviceId: String, val fingerprint: String) : BridgeEvent
     data class PairingFailed(val reason: String) : BridgeEvent
     data class Unpaired(val deviceId: String) : BridgeEvent
+    data class IncomingPairingRequest(val request: UiIncomingPairRequest) : BridgeEvent
     data class IncomingTransfer(val offer: UiIncomingOffer) : BridgeEvent
     data class TransferUpdated(val transfer: UiTransfer) : BridgeEvent
     data class ClipboardText(val text: String) : BridgeEvent
@@ -103,13 +206,20 @@ sealed interface BridgeEvent {
 
         override fun hashCode(): Int = png.contentHashCode()
     }
+    data class ControlCommand(val command: UiAndroidControlEvent) : BridgeEvent
 }
 
 sealed interface UiUpdateStatus {
     data object Idle : UiUpdateStatus
     data object Checking : UiUpdateStatus
     data class UpToDate(val current: String) : UiUpdateStatus
-    data class Downloading(val version: String, val downloaded: Long, val total: Long?) : UiUpdateStatus
+    data class Skipped(val version: String) : UiUpdateStatus
+    data class Downloading(
+        val version: String,
+        val downloaded: Long,
+        val total: Long?,
+        val resumed: Boolean = false,
+    ) : UiUpdateStatus
     data class Ready(
         val version: String,
         val apkPath: String,
@@ -127,7 +237,10 @@ data class UiAppState(
     val nearby: List<UiNearby> = emptyList(),
     val transfers: List<UiTransfer> = emptyList(),
     val pendingOffers: List<UiIncomingOffer> = emptyList(),
+    val pendingPairingRequests: List<UiIncomingPairRequest> = emptyList(),
     val profiles: List<UiProfile> = emptyList(),
+    val license: UiLicenseStatus = UiLicenseStatus(),
+    val networkDiagnosis: UiNetworkDiagnosis? = null,
     val pairingInvite: UiPairingInvite? = null,
     val activeTouchpadTargetId: String? = null,
     val lastRemoteClipboard: String = "",
@@ -137,9 +250,12 @@ data class UiAppState(
     val confirmIncoming: Boolean = false,
     val autoSyncClipboardOnOpen: Boolean = true,
     val autoCheckUpdates: Boolean = true,
+    val themeMode: BridgeThemeMode = BridgeThemeMode.DaySky,
     val updateStatus: UiUpdateStatus = UiUpdateStatus.Idle,
     val dismissedUpdateVersion: String? = null,
-    val version: String = "0.1.0",
+    val skippedUpdateVersion: String? = null,
+    val canInstallPackages: Boolean = true,
+    val version: String = "0.2.0",
     val busy: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
@@ -150,4 +266,5 @@ object PermissionCodes {
     const val FILES = 2
     const val CLIPBOARD = 3
     const val MIDI = 4
+    const val CONTROL = 5
 }

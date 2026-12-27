@@ -3,7 +3,66 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Bridge golden-cream connecting arch beneath the bee -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M26,64h8v-10a20,20 0 0,1 40,0v10h8v-10a28,28 0 0,0 -56,0v10zM22,68v8h64v-8H22z" />
+        android:fillColor="#FFFDF5"
+        android:strokeColor="#16120F"
+        android:strokeWidth="2.8"
+        android:strokeLineJoin="round"
+        android:pathData="M26,75h8v-7a20,20 0 0,1 40,0v7h8v-7a28,28 0 0,0 -56,0v7z" />
+    <path
+        android:fillColor="#F7C927"
+        android:strokeColor="#16120F"
+        android:strokeWidth="2.8"
+        android:strokeLineJoin="round"
+        android:pathData="M24,74h60a3,3 0 0,1 3,3v2a3,3 0 0,1 -3,3h-60a3,3 0 0,1 -3,-3v-2a3,3 0 0,1 3,-3z" />
+
+    <!-- Amber-terracotta rear wing -->
+    <path
+        android:fillColor="#C45724"
+        android:strokeColor="#16120F"
+        android:strokeWidth="2.4"
+        android:pathData="M50,41C44,27 56,22 61,32C64,37 59,43 53,43z" />
+    <!-- Sunlit amber front wing -->
+    <path
+        android:fillColor="#F2C694"
+        android:strokeColor="#16120F"
+        android:strokeWidth="2.4"
+        android:pathData="M45,42C36,28 48,22 54,32C57,38 52,44 45,42z" />
+
+    <!-- Honeybee body -->
+    <path
+        android:fillColor="#F7C927"
+        android:strokeColor="#16120F"
+        android:strokeWidth="2.8"
+        android:pathData="M39,50a14,11 0 1,0 28,0a14,11 0 1,0 -28,0z" />
+    <!-- Ink stripes across honey body -->
+    <path
+        android:fillColor="#16120F"
+        android:pathData="M48,39.5h4.5v21h-4.5zM56,40.5h4.2v19h-4.2z" />
+    <!-- Subtle stinger spark -->
+    <path
+        android:fillColor="#16120F"
+        android:pathData="M67,48l5,2l-5,2z" />
+
+    <!-- Ink head -->
+    <path
+        android:fillColor="#16120F"
+        android:pathData="M34,49a7.5,7.5 0 1,0 15,0a7.5,7.5 0 1,0 -15,0z" />
+    <!-- Bright cream eye spark -->
+    <path
+        android:fillColor="#FFFDF5"
+        android:pathData="M37.5,47.5a2,2 0 1,0 4,0a2,2 0 1,0 -4,0z" />
+
+    <!-- Antennae -->
+    <path
+        android:strokeColor="#16120F"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M38,42C35,36 31,34 28,35M41,41C40,35 37,31 33,31" />
+    <path
+        android:fillColor="#F7C927"
+        android:strokeColor="#16120F"
+        android:strokeWidth="1.6"
+        android:pathData="M26,35a2,2 0 1,0 4,0a2,2 0 1,0 -4,0zM31,31a2,2 0 1,0 4,0a2,2 0 1,0 -4,0z" />
 </vector>

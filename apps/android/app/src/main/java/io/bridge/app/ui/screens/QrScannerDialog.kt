@@ -10,13 +10,16 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,7 +31,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -39,6 +44,11 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import io.bridge.app.R
+import io.bridge.app.ui.components.HintBubble
+import io.bridge.app.ui.components.HintTailPosition
+import io.bridge.app.ui.theme.BridgeThemeTokens
+import io.bridge.app.ui.theme.HoneyButton
 import java.util.concurrent.Executors
 
 @Composable
@@ -48,6 +58,7 @@ fun QrScannerDialog(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val palette = BridgeThemeTokens.palette
     var hasCameraPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -70,22 +81,26 @@ fun QrScannerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Scan pairing QR code") },
+        containerColor = palette.card,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textPrimary,
+        title = { Text(stringResource(R.string.qr_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!hasCameraPerm) {
-                    Text(
-                        text = "Camera permission is required to scan a QR code.",
-                        style = MaterialTheme.typography.bodyMedium,
+                    HintBubble(
+                        text = stringResource(R.string.qr_perm_needed),
+                        icon = Icons.Filled.QrCodeScanner,
+                        tailPosition = HintTailPosition.BottomStart,
                     )
-                    Button(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Grant camera permission")
+                    HoneyButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
+                        Text(stringResource(R.string.qr_grant_perm))
                     }
                 } else if (cameraError != null) {
                     Text(
                         text = cameraError ?: "Camera unavailable",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
+                        color = palette.error,
                     )
                 } else {
                     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -109,7 +124,9 @@ fun QrScannerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(260.dp)
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(palette.borderWidth, palette.border, RoundedCornerShape(14.dp)),
                         factory = { ctx ->
                             val previewView = PreviewView(ctx)
                             val future = ProcessCameraProvider.getInstance(ctx)
@@ -148,16 +165,17 @@ fun QrScannerDialog(
                             previewView
                         },
                     )
-                    Text(
-                        text = "Point the camera at the QR code shown in Bridge Desktop.",
-                        style = MaterialTheme.typography.bodySmall,
+                    HintBubble(
+                        text = stringResource(R.string.qr_camera_hint),
+                        icon = Icons.Filled.QrCodeScanner,
+                        tailPosition = HintTailPosition.TopStart,
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close")
+                Text(stringResource(R.string.action_close))
             }
         },
     )
