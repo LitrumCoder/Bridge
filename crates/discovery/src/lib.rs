@@ -1,6 +1,9 @@
 //! Device discovery, kept separate from transport so that the discovery channel and the
 //! data channel can change independently (ARCHITECTURE §9).
 
+pub mod beacon;
+pub mod iface;
+mod lan;
 mod mdns;
 mod memory;
 
@@ -10,6 +13,13 @@ use std::net::SocketAddr;
 use bridge_protocol::DeviceId;
 use tokio::sync::mpsc;
 
+pub use beacon::{UDP_BEACON_PORT, UdpBeaconConfig, UdpBeaconDiscovery};
+pub use iface::{
+    InterfaceKind, LocalInterface, addr_priority, broadcast_targets_v4_from, classify_interface,
+    enumerate_interfaces, ipv4_lan_priority, is_unscoped_ipv6_link_local,
+    local_broadcast_targets_v4, local_lan_ipv4s, select_lan_ipv4s, sort_and_filter_peer_addrs,
+};
+pub use lan::LanDiscovery;
 pub use mdns::MdnsDiscovery;
 pub use memory::{MemoryBus, MemoryDiscovery};
 
@@ -68,10 +78,19 @@ pub enum DiscoveryEvent {
     Lost(DeviceId),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct DiscoveryDiagnostics {
+    pub mdns_active: bool,
+    pub udp_beacon_active: bool,
+    pub udp_beacon_port: u16,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DiscoveryError {
     #[error("mdns: {0}")]
     Mdns(String),
+    #[error("udp beacon: {0}")]
+    Beacon(String),
 }
 
 pub trait Discovery: Send + Sync + 'static {
@@ -81,9 +100,15 @@ pub trait Discovery: Send + Sync + 'static {
     fn withdraw(&self);
     /// Events about other devices; each call gets its own stream.
     fn subscribe(&self) -> mpsc::UnboundedReceiver<DiscoveryEvent>;
+    /// Re-announces addresses and refreshes active discovery after an OS network change.
+    fn refresh_network(&self) {}
+    /// Diagnostic snapshot of which discovery layers are active.
+    fn diagnostics(&self) -> DiscoveryDiagnostics {
+        DiscoveryDiagnostics::default()
+    }
 }
 
-const MAX_NAME_LEN: usize = 64;
+pub(crate) const MAX_NAME_LEN: usize = 64;
 
 pub(crate) fn txt_properties(ad: &Advertisement) -> HashMap<String, String> {
     let mut txt = HashMap::new();
@@ -143,8 +168,8 @@ mod tests {
             state: AdState::Paused,
         };
         let txt = txt_properties(&ad);
-        let addr: SocketAddr = "192.168.1.5:47800".parse().unwrap();
-        let d = parse_txt(|k| txt.get(k).cloned(), vec![addr]).unwrap();
+        let addr: SocketAddr = "192.168.1.5:47800".parse().expect("addr");
+        let d = parse_txt(|k| txt.get(k).cloned(), vec![addr]).expect("parsed");
         assert_eq!(d.id, ad.id);
         assert_eq!(
             d.name.as_deref(),
@@ -158,7 +183,9 @@ mod tests {
         let txt = txt_properties(&hidden);
         assert!(!txt.contains_key("name"));
         assert_eq!(
-            parse_txt(|k| txt.get(k).cloned(), vec![]).unwrap().name,
+            parse_txt(|k| txt.get(k).cloned(), vec![])
+                .expect("parsed")
+                .name,
             None
         );
     }

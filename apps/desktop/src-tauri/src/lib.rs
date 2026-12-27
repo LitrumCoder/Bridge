@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bridge_ipc::{IpcClient, Request, Response, UiEvent, default_endpoint};
+use bridge_ipc::{
+    IncomingPairRequest, IpcClient, NetworkDiagnosis, RepairResult, Request, Response, UiEvent,
+    default_endpoint,
+};
 use qrcode::QrCode;
 use qrcode::render::svg;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -315,7 +318,8 @@ fn event_loop(app: AppHandle) {
                                         let _ = tray.set_tooltip(Some(format!("Bridge ({s:?})")));
                                     }
                                 }
-                                UiEvent::IncomingTransfer { .. } => {
+                                UiEvent::IncomingTransfer { .. }
+                                | UiEvent::IncomingPairingRequest(_) => {
                                     show(&app);
                                 }
                                 _ => {}
@@ -396,13 +400,22 @@ async fn install_update(
     app: AppHandle,
     daemon: State<'_, Daemon>,
     updater: State<'_, updater::Updater>,
+    silent: Option<bool>,
 ) -> Result<(), String> {
     let _ = tokio::time::timeout(
         Duration::from_millis(1500),
         daemon.request(Request::Shutdown),
     )
     .await;
-    updater.install()?;
+    // Wait briefly for `bridged` sidecar to release its executable handle before NSIS/installer runs.
+    let ep = endpoint();
+    for _ in 0..10 {
+        if IpcClient::connect(&ep).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    updater.install_with_options(silent.unwrap_or(false))?;
     app.exit(0);
     Ok(())
 }
@@ -417,6 +430,82 @@ fn set_auto_update(updater: State<'_, updater::Updater>, enabled: bool) -> Resul
     updater.set_auto_update(enabled)
 }
 
+#[tauri::command]
+fn get_update_channel(updater: State<'_, updater::Updater>) -> updater::UpdateChannel {
+    updater.channel()
+}
+
+#[tauri::command]
+fn set_update_channel(
+    updater: State<'_, updater::Updater>,
+    channel: updater::UpdateChannel,
+) -> Result<(), String> {
+    updater.set_channel(channel)
+}
+
+#[tauri::command]
+fn get_skipped_version(updater: State<'_, updater::Updater>) -> Option<String> {
+    updater.skip_version()
+}
+
+#[tauri::command]
+fn skip_update_version(
+    updater: State<'_, updater::Updater>,
+    version: Option<String>,
+) -> Result<(), String> {
+    updater.set_skip_version(version)
+}
+
+#[tauri::command]
+async fn diagnose_network(daemon: State<'_, Daemon>) -> Result<NetworkDiagnosis, String> {
+    match daemon.request(Request::DiagnoseNetwork).await? {
+        Response::NetworkDiagnosis(diag) => Ok(diag),
+        Response::Error(e) => Err(e),
+        _ => Err("unexpected reply from daemon".into()),
+    }
+}
+
+#[tauri::command]
+async fn repair_windows_network(daemon: State<'_, Daemon>) -> Result<RepairResult, String> {
+    match daemon.request(Request::RepairWindowsNetwork).await? {
+        Response::RepairResult(res) => Ok(res),
+        Response::Error(e) => Err(e),
+        _ => Err("unexpected reply from daemon".into()),
+    }
+}
+
+#[tauri::command]
+async fn pending_pairing_requests(
+    daemon: State<'_, Daemon>,
+) -> Result<Vec<IncomingPairRequest>, String> {
+    match daemon.request(Request::PendingPairingRequests).await? {
+        Response::PendingPairingRequests(list) => Ok(list),
+        Response::Error(e) => Err(e),
+        _ => Err("unexpected reply from daemon".into()),
+    }
+}
+
+#[tauri::command]
+async fn accept_pairing(daemon: State<'_, Daemon>, device: String) -> Result<(), String> {
+    match daemon.request(Request::AcceptPairing { device }).await? {
+        Response::Ok => Ok(()),
+        Response::Error(e) => Err(e),
+        _ => Err("unexpected reply from daemon".into()),
+    }
+}
+
+#[tauri::command]
+async fn decline_pairing(daemon: State<'_, Daemon>, device: String) -> Result<(), String> {
+    match daemon.request(Request::DeclinePairing { device }).await? {
+        Response::Ok => Ok(()),
+        Response::Error(e) => Err(e),
+        _ => Err("unexpected reply from daemon".into()),
+    }
+}
+
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const UPDATE_INITIAL_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
 fn spawn_startup_update_check(app: AppHandle, updater: updater::Updater) {
     let disabled = std::env::var("BRIDGE_NO_AUTO_UPDATE")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
@@ -425,8 +514,24 @@ fn spawn_startup_update_check(app: AppHandle, updater: updater::Updater) {
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        if updater.auto_update() {
-            let _ = updater.check_and_download(Some(&app), true).await;
+        let mut backoff = UPDATE_INITIAL_BACKOFF;
+        loop {
+            let sleep_for = if updater.auto_update() {
+                match updater.background_check(Some(&app)).await {
+                    Ok(_) => {
+                        backoff = UPDATE_INITIAL_BACKOFF;
+                        UPDATE_CHECK_INTERVAL
+                    }
+                    Err(_) => {
+                        let wait = backoff.min(UPDATE_CHECK_INTERVAL);
+                        backoff = (backoff * 3).min(UPDATE_CHECK_INTERVAL);
+                        wait
+                    }
+                }
+            } else {
+                UPDATE_CHECK_INTERVAL
+            };
+            tokio::time::sleep(sleep_for).await;
         }
     });
 }
@@ -451,7 +556,16 @@ pub fn run() {
             check_for_updates,
             install_update,
             get_auto_update,
-            set_auto_update
+            set_auto_update,
+            get_update_channel,
+            set_update_channel,
+            get_skipped_version,
+            skip_update_version,
+            diagnose_network,
+            repair_windows_network,
+            pending_pairing_requests,
+            accept_pairing,
+            decline_pairing
         ])
         .setup(move |app| {
             tray(app.handle())?;

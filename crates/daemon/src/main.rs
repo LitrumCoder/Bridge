@@ -12,7 +12,7 @@ use bridge_daemon::{
     AUTOSTART_ID, LogLayer, NodeBuilder, NodeEvent, Services, TrustStore, autostart,
     bind_transport, config, ipc_handler, transfer_entry,
 };
-use bridge_discovery::MdnsDiscovery;
+use bridge_discovery::LanDiscovery;
 use bridge_feature_clipboard::{ClipboardConfig, ClipboardFeature};
 use bridge_feature_files::{CursorEvent, DragWiring, FilesConfig, FilesEvent, FilesFeature};
 use bridge_feature_input::{InputConfig, InputFeature, Wake};
@@ -396,9 +396,9 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
     services.caps = caps;
 
     if !args.no_mdns {
-        match MdnsDiscovery::start(id) {
+        match LanDiscovery::start(id) {
             Ok(d) => builder = builder.discovery(d),
-            Err(e) => warn!("mDNS is unavailable, only manual addresses will work: {e}"),
+            Err(e) => warn!("LAN discovery is unavailable, only manual addresses will work: {e}"),
         }
     }
     let node = builder.start(transport).map_err(|e| e.to_string())?;
@@ -409,8 +409,12 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
         let ui = services.events.clone();
         tokio::spawn(async move {
             while let Ok(ev) = rx.recv().await {
-                if let NodeEvent::StateChanged(s) = ev {
-                    ui.push(UiEvent::StateChanged(s));
+                match ev {
+                    NodeEvent::StateChanged(s) => ui.push(UiEvent::StateChanged(s)),
+                    NodeEvent::IncomingPairingRequest(req) => {
+                        ui.push(UiEvent::IncomingPairingRequest(req));
+                    }
+                    _ => {}
                 }
             }
         });
@@ -450,23 +454,36 @@ async fn run(args: Args, mut services: Services) -> Result<(), String> {
     }
 
     {
-        // ADR-0016: the network fingerprint, for leaving and rejoining with profiles.
+        // ADR-0016 + instant discovery refresh on network change (<= 2 s):
+        // watch both gateway/subnet fingerprint and local physical LAN IPv4 addresses.
         let node = node.clone();
         tokio::spawn(async move {
+            let mut prev_snapshot: Option<(Option<[u8; 32]>, Vec<std::net::Ipv4Addr>)> = None;
             loop {
-                let fp = tokio::task::spawn_blocking(|| {
-                    bridge_platform::network::current_network().map(|n| {
+                let snapshot = tokio::task::spawn_blocking(|| {
+                    let fp = bridge_platform::network::current_network().map(|n| {
                         let d = ring::digest::digest(&ring::digest::SHA256, &n.identity_bytes());
                         let mut fp = [0u8; 32];
                         fp.copy_from_slice(d.as_ref());
                         fp
-                    })
+                    });
+                    let ips = bridge_discovery::local_lan_ipv4s();
+                    (fp, ips)
                 })
                 .await
-                .ok()
-                .flatten();
-                node.network_seen(fp);
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                .ok();
+                if let Some((fp, ips)) = snapshot {
+                    node.network_seen(fp);
+                    let changed = prev_snapshot
+                        .as_ref()
+                        .is_some_and(|prev| prev.0 != fp || prev.1 != ips);
+                    if changed {
+                        info!(lan_ips = ?ips, "network changed; refreshing LAN discovery");
+                        node.on_network_changed();
+                    }
+                    prev_snapshot = Some((fp, ips));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         });
     }

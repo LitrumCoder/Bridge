@@ -2,6 +2,7 @@
 //! Unix socket elsewhere, frames of `u32 LE length ‖ postcard`. Only the current user
 //! can connect.
 
+mod doctor;
 mod status;
 mod transport;
 
@@ -11,6 +12,10 @@ use bridge_protocol::DeviceId;
 use bridge_protocol::control::ScreenPlacement;
 use serde::{Deserialize, Serialize};
 
+pub use doctor::{
+    DiagnosticIssue, DiagnosticSeverity, FirewallStatus, IncomingPairRequest, InterfaceDiag,
+    NetworkDiagnosis, NetworkProfileKind, RepairResult,
+};
 pub use status::{NodeStatus, PeerStatus};
 pub use transport::{IpcClient, IpcError, IpcHandler, IpcServer, default_endpoint};
 
@@ -101,6 +106,16 @@ pub enum Request {
         device: Option<String>,
     },
     InjectFallback(FallbackInput),
+    // --- net-architect ---
+    DiagnoseNetwork,
+    RepairWindowsNetwork,
+    PendingPairingRequests,
+    AcceptPairing {
+        device: String,
+    },
+    DeclinePairing {
+        device: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,6 +259,10 @@ pub enum Response {
     Settings(DaemonSettings),
     Capabilities(PlatformCaps),
     MidiPorts(Vec<MidiPortInfo>),
+    // --- net-architect ---
+    NetworkDiagnosis(NetworkDiagnosis),
+    RepairResult(RepairResult),
+    PendingPairingRequests(Vec<IncomingPairRequest>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,6 +300,8 @@ pub enum UiEvent {
     TransferUpdated(TransferEntry),
     Log(LogEntry),
     StateChanged(bridge_protocol::control::DeviceState),
+    // --- net-architect ---
+    IncomingPairingRequest(IncomingPairRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

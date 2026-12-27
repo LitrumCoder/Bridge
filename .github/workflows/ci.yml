@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,12 +41,6 @@ jobs:
       - run: bash .github/scripts/annotate.sh cargo test --workspace --locked
         shell: bash
       - run: cargo xtask check-deps
-      - if: runner.os == 'macOS'
-        run: |
-          bash .github/scripts/annotate.sh cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-          cargo test --locked -p bridge-platform --features mock --test macos_native -- --test-threads=1 --nocapture
-        env:
-          BRIDGE_MACOS_TESTS: "1"
 
   platform-x11:
     name: X11 capture and injection (Xvfb)
@@ -150,7 +144,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -183,6 +177,39 @@ jobs:
           cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
           cargo install tauri-driver --locked
           BRIDGE_NO_AUTO_UPDATE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a node apps/desktop/tests/tauri-e2e/run.mjs
+
+  macos:
+    name: clippy + test + desktop Tauri (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> apps/desktop/src-tauri/target
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: bash .github/scripts/annotate.sh cargo test --workspace --locked
+        shell: bash
+      - run: cargo xtask check-deps
+      - run: |
+          bash .github/scripts/annotate.sh cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo test --locked -p bridge-platform --features mock --test macos_native -- --test-threads=1 --nocapture
+        env:
+          BRIDGE_MACOS_TESTS: "1"
+      - working-directory: apps/desktop
+        run: npm ci && npm run build
+      - working-directory: apps/desktop/src-tauri
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
 
   android-build-and-unit:
     name: Android (FFI + Compose build + JUnit)

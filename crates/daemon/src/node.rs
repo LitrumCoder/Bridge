@@ -11,31 +11,71 @@ use bridge_core::{
     Action, ConnId, ConnectInfo, Core, CoreConfig, CoreEvent, Entropy, Feature, FeatureRegistry,
     Micros, PairingSecret, PeerInfo, RegistryError, Role,
 };
-use bridge_discovery::{AdState, Advertisement, Discovered, Discovery, DiscoveryEvent};
-use bridge_ipc::{NodeStatus, PeerStatus};
-use bridge_protocol::control::DeviceState;
-use bridge_protocol::control::StateReason;
+use bridge_discovery::{
+    AdState, Advertisement, Discovered, Discovery, DiscoveryDiagnostics, DiscoveryEvent,
+    local_lan_ipv4s, sort_and_filter_peer_addrs,
+};
+use bridge_ipc::{IncomingPairRequest, NodeStatus, PeerStatus};
+use bridge_protocol::control::{
+    ClientHello, ControlMessage, DeviceState, Intent, Reject, ServerHello, StateReason,
+};
 use bridge_protocol::{
-    ChannelClass, CloseCode, DeviceId, FrameDecoder, PROTOCOL_VERSION, PermissionId, Platform,
-    ProtocolVersion, SessionToken, encode_frame,
+    BoundedString, BoundedVec, ChannelClass, CloseCode, DeviceId, Envelope, FrameDecoder,
+    PROTOCOL_VERSION, PermissionId, Platform, ProtocolVersion, SessionToken, base32_encode,
+    check_compatibility, encode_frame,
 };
 use bridge_transport::{
     CloseInfo, ClosedBy, Connection, ExpectedPeer, PeerAddr, QuicOptions, QuicTransport,
-    RecvStream, SendStream, Transport, TransportError,
+    RecvStream, SendStream, Transport, TransportError, TrustPolicy,
 };
 use bytes::Bytes;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::bulk::BulkHub;
 use crate::pairing_uri::PairingInvite;
-use crate::trust::{ALL_PERMISSIONS, TrustStore, TrustedPeer};
+use crate::trust::{ALL_PERMISSIONS, TrustStore, TrustedPeer, unix_now};
 
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 const STABLE_CONNECTION: Duration = Duration::from_secs(10);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
+const PAIR_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+const HAPPY_EYEBALLS_STAGGER: Duration = Duration::from_millis(150);
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_PENDING_PAIRINGS: usize = 8;
+
+/// Derives an 8-character symmetric Short Authentication String (SAS) bound to both
+/// devices' TLS identities, for human comparison during confirmation-based pairing.
+pub fn derive_pairing_sas(a: DeviceId, b: DeviceId) -> String {
+    let (first, second) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
+    let mut input = Vec::with_capacity(20 + 64);
+    input.extend_from_slice(b"bridge-pair-sas-v1:");
+    input.extend_from_slice(&first);
+    input.extend_from_slice(&second);
+    let digest = ring::digest::digest(&ring::digest::SHA256, &input);
+    let encoded = base32_encode(&digest.as_ref()[..5]);
+    encoded
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+fn platform_label(p: Platform) -> String {
+    if p == Platform::WINDOWS {
+        "windows".into()
+    } else if p == Platform::MACOS {
+        "macos".into()
+    } else if p == Platform::LINUX {
+        "linux".into()
+    } else if p == Platform::ANDROID {
+        "android".into()
+    } else {
+        "unknown".into()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum NodeEvent {
@@ -48,6 +88,7 @@ pub enum NodeEvent {
     },
     Nearby(DiscoveryEvent),
     StateChanged(DeviceState),
+    IncomingPairingRequest(IncomingPairRequest),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -260,8 +301,11 @@ impl NodeBuilder {
                 bulk: self.bulk.clone(),
                 left: std::sync::atomic::AtomicBool::new(false),
                 name: self.name.clone(),
+                platform: self.platform,
+                protocol: self.protocol,
                 hide_name: std::sync::atomic::AtomicBool::new(self.hide_name),
                 advertisement: Mutex::new(None),
+                pending_pairings: Mutex::new(HashMap::new()),
             }),
         };
         let driver = Driver {
@@ -298,13 +342,21 @@ impl NodeBuilder {
             tokio::spawn(discovery_loop(handle.clone(), d.subscribe()));
         }
         for peer in self.trust.all() {
-            if let Some(addr) = peer.addrs.first() {
-                handle.dial(*addr, peer.id);
+            if !peer.addrs.is_empty() {
+                handle.dial_addrs(peer.addrs, peer.id);
             }
         }
         Ok(handle)
     }
 }
+
+struct PendingPairEntry {
+    info: IncomingPairRequest,
+    decision: oneshot::Sender<bool>,
+}
+
+type DialMap = HashMap<DeviceId, (Vec<SocketAddr>, JoinHandle<()>)>;
+type ConnectOutcome = (SocketAddr, Result<Arc<dyn Connection>, TransportError>);
 
 struct Inner {
     input: mpsc::UnboundedSender<Input>,
@@ -314,7 +366,7 @@ struct Inner {
     transport: Arc<QuicTransport>,
     trust: Arc<TrustStore>,
     next_conn: Mutex<u64>,
-    dials: Mutex<HashMap<DeviceId, (SocketAddr, JoinHandle<()>)>>,
+    dials: Mutex<DialMap>,
     nearby: Mutex<HashMap<DeviceId, Discovered>>,
     discovery: Option<Arc<dyn Discovery>>,
     listen: SocketAddr,
@@ -322,8 +374,11 @@ struct Inner {
     /// The device left the group: no dialling, incoming connections refused.
     left: std::sync::atomic::AtomicBool,
     name: String,
+    platform: Platform,
+    protocol: ProtocolVersion,
     hide_name: std::sync::atomic::AtomicBool,
     advertisement: Mutex<Option<Advertisement>>,
+    pending_pairings: Mutex<HashMap<DeviceId, PendingPairEntry>>,
 }
 
 /// Cheap, cloneable handle to a running node.
@@ -425,6 +480,85 @@ impl NodeHandle {
         let _ = self.inner.input.send(Input::Network(fp));
     }
 
+    /// Re-announces addresses over mDNS + UDP broadcast and triggers immediate redial
+    /// when OS interfaces / Wi-Fi / Ethernet change.
+    pub fn on_network_changed(&self) {
+        if let Some(d) = &self.inner.discovery {
+            d.refresh_network();
+        }
+        if !self.is_left() {
+            self.redial_all();
+        }
+    }
+
+    pub fn discovery_diagnostics(&self) -> DiscoveryDiagnostics {
+        self.inner
+            .discovery
+            .as_ref()
+            .map(|d| d.diagnostics())
+            .unwrap_or_default()
+    }
+
+    /// Active incoming confirmation-based pairing requests waiting for user approval.
+    pub fn pending_pairing_requests(&self) -> Vec<IncomingPairRequest> {
+        let mut map = self
+            .inner
+            .pending_pairings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.retain(|_, e| !e.decision.is_closed());
+        let mut list: Vec<IncomingPairRequest> = map.values().map(|e| e.info.clone()).collect();
+        list.sort_by_key(|r| (r.received_at, r.device));
+        list
+    }
+
+    /// Accepts a pending incoming pairing request identified by device id, prefix, or name.
+    pub fn accept_pairing(&self, device: &str) -> Result<DeviceId, String> {
+        self.resolve_pending_decision(device, true)
+    }
+
+    /// Declines a pending incoming pairing request identified by device id, prefix, or name.
+    pub fn decline_pairing(&self, device: &str) -> Result<DeviceId, String> {
+        self.resolve_pending_decision(device, false)
+    }
+
+    fn resolve_pending_decision(&self, needle: &str, accept: bool) -> Result<DeviceId, String> {
+        let needle_lower = needle.trim().to_lowercase();
+        let mut map = self
+            .inner
+            .pending_pairings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.retain(|_, e| !e.decision.is_closed());
+
+        let target_id = if let Some(id) = DeviceId::from_base32(needle.trim()) {
+            map.contains_key(&id).then_some(id)
+        } else {
+            let matches: Vec<DeviceId> = map
+                .iter()
+                .filter(|(id, e)| {
+                    id.to_base32().starts_with(&needle_lower)
+                        || e.info.fingerprint.to_lowercase().starts_with(&needle_lower)
+                        || e.info.name.to_lowercase() == needle_lower
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            match matches.as_slice() {
+                [one] => Some(*one),
+                _ => None,
+            }
+        };
+        let Some(id) = target_id else {
+            return Err(format!("no pending pairing request matches {needle}"));
+        };
+        if let Some(entry) = map.remove(&id) {
+            let _ = entry.decision.send(accept);
+            Ok(id)
+        } else {
+            Err(format!("pending pairing request for {needle} expired"))
+        }
+    }
+
     pub async fn profiles(&self) -> (Vec<NetworkProfile>, Option<String>) {
         let (tx, rx) = oneshot::channel();
         let _ = self.inner.input.send(Input::Profiles(tx));
@@ -472,20 +606,20 @@ impl NodeHandle {
         }
     }
 
-    /// Dials every paired device again (after rejoining the group).
+    /// Dials every paired device again (after rejoining the group or network change).
     fn redial_all(&self) {
-        let known: Vec<(DeviceId, SocketAddr)> = {
+        let known: HashMap<DeviceId, Vec<SocketAddr>> = {
             let dials = self.inner.dials.lock().unwrap_or_else(|p| p.into_inner());
-            dials.iter().map(|(p, (a, _))| (*p, *a)).collect()
+            dials.iter().map(|(p, (a, _))| (*p, a.clone())).collect()
         };
         for peer in self.inner.trust.all() {
-            let addr = known
-                .iter()
-                .find(|(p, _)| *p == peer.id)
-                .map(|(_, a)| *a)
-                .or_else(|| peer.addrs.first().copied());
-            if let Some(addr) = addr {
-                self.dial(addr, peer.id);
+            let mut addrs = Vec::new();
+            if let Some(live) = known.get(&peer.id) {
+                addrs.extend_from_slice(live);
+            }
+            addrs.extend_from_slice(&peer.addrs);
+            if !addrs.is_empty() {
+                self.dial_addrs(addrs, peer.id);
             }
         }
     }
@@ -493,15 +627,24 @@ impl NodeHandle {
     /// Keeps a connection to `peer` at `addr`, redialling with backoff while it is lost.
     /// A second call for the same peer replaces the address.
     pub fn dial(&self, addr: SocketAddr, peer: DeviceId) {
+        self.dial_addrs(vec![addr], peer);
+    }
+
+    /// Keeps a connection to `peer` using Happy Eyeballs parallel racing over all `addrs`.
+    pub fn dial_addrs(&self, addrs: Vec<SocketAddr>, peer: DeviceId) {
+        let ordered = sort_and_filter_peer_addrs(addrs);
+        if ordered.is_empty() {
+            return;
+        }
         let mut dials = self.inner.dials.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((old, task)) = dials.get(&peer) {
-            if *old == addr && !task.is_finished() {
+            if *old == ordered && !task.is_finished() {
                 return;
             }
             task.abort();
         }
-        let task = tokio::spawn(dial_loop(self.clone(), addr, peer));
-        dials.insert(peer, (addr, task));
+        let task = tokio::spawn(dial_loop(self.clone(), ordered.clone(), peer));
+        dials.insert(peer, (ordered, task));
     }
 
     fn stop_dial(&self, peer: &DeviceId) {
@@ -546,7 +689,7 @@ impl NodeHandle {
             .map_err(NodeError::Pairing)?;
         Ok(PairingInvite::new(
             self.device_id(),
-            self.advertised_addr(),
+            &self.advertised_addrs(),
             &code,
             &qr,
             expires_in,
@@ -555,6 +698,16 @@ impl NodeHandle {
 
     pub fn close_pairing(&self) {
         let _ = self.inner.input.send(Input::ClosePairing);
+        let pending = std::mem::take(
+            &mut *self
+                .inner
+                .pending_pairings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        for (_, entry) in pending {
+            let _ = entry.decision.send(false);
+        }
     }
 
     /// The local monitors changed (resolution, hot-plug).
@@ -572,17 +725,27 @@ impl NodeHandle {
             .clone()
     }
 
-    /// The address peers should dial: a LAN address of this machine with our port.
-    fn advertised_addr(&self) -> SocketAddr {
+    /// All physical LAN IPv4 addresses peers should dial, in priority order.
+    /// Excludes VPN tunnels, virtual adapters, link-local, and loopback.
+    pub fn advertised_addrs(&self) -> Vec<SocketAddr> {
         let listen = self.inner.listen;
         if !listen.ip().is_unspecified() {
-            return listen;
+            return vec![listen];
         }
-        // Routing lookup only; nothing is sent.
-        std::net::UdpSocket::bind("0.0.0.0:0")
+        let port = listen.port();
+        let lan_ips = local_lan_ipv4s();
+        if !lan_ips.is_empty() {
+            return lan_ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(std::net::IpAddr::V4(ip), port))
+                .collect();
+        }
+        // Fallback when no physical LAN interface was detected (e.g. minimal container).
+        let fallback = std::net::UdpSocket::bind("0.0.0.0:0")
             .and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr()))
-            .map(|a| SocketAddr::new(a.ip(), listen.port()))
-            .unwrap_or(listen)
+            .map(|a| SocketAddr::new(a.ip(), port))
+            .unwrap_or(listen);
+        vec![fallback]
     }
 
     /// Pairs with the device at `addr` using a code or QR secret; on success the device
@@ -593,16 +756,33 @@ impl NodeHandle {
         expect: ExpectedPeer,
         secret: PairingSecret,
     ) -> Result<DeviceId, NodeError> {
+        self.pair_addrs(&[addr], expect, secret).await
+    }
+
+    /// Pairs with a device using Happy Eyeballs parallel racing across all candidate `addrs`.
+    pub async fn pair_addrs(
+        &self,
+        addrs: &[SocketAddr],
+        expect: ExpectedPeer,
+        secret: PairingSecret,
+    ) -> Result<DeviceId, NodeError> {
+        let ordered = sort_and_filter_peer_addrs(addrs.iter().copied());
+        let candidates = if ordered.is_empty() {
+            addrs.to_vec()
+        } else {
+            ordered
+        };
+        if candidates.is_empty() {
+            return Err(NodeError::Pairing("no reachable peer address".into()));
+        }
         let mut events = self.subscribe();
-        let conn = self
-            .inner
-            .transport
-            .connect(
-                PeerAddr::Ip(addr),
-                expect,
-                bridge_core::ConnectionKind::Interactive,
-            )
-            .await?;
+        let (winning_addr, conn) = happy_eyeballs_connect(
+            &self.inner.transport,
+            &candidates,
+            expect,
+            bridge_core::ConnectionKind::Interactive,
+        )
+        .await?;
         let peer = conn.peer();
         let (conn_id, mut closed) = self.attach(conn, Role::Initiator, Some(secret)).await?;
         let outcome = tokio::time::timeout(PAIR_TIMEOUT, async {
@@ -640,8 +820,119 @@ impl NodeHandle {
         .map_err(|_| NodeError::Pairing("pairing timed out".into()))?;
         let paired = outcome.map_err(NodeError::Pairing)?;
         debug_assert_eq!(paired, peer);
-        self.dial(addr, paired);
+        let mut dial_list = vec![winning_addr];
+        for a in candidates {
+            if !dial_list.contains(&a) {
+                dial_list.push(a);
+            }
+        }
+        self.dial_addrs(dial_list, paired);
         Ok(paired)
+    }
+
+    /// Initiates confirmation-based pairing without a 6-digit code: the responder must
+    /// have its pairing window open and explicitly accept after comparing the 8-char SAS.
+    pub async fn request_pairing(
+        &self,
+        addrs: &[SocketAddr],
+        expect: ExpectedPeer,
+    ) -> Result<DeviceId, NodeError> {
+        let ordered = sort_and_filter_peer_addrs(addrs.iter().copied());
+        let candidates = if ordered.is_empty() {
+            addrs.to_vec()
+        } else {
+            ordered
+        };
+        if candidates.is_empty() {
+            return Err(NodeError::Pairing("no reachable peer address".into()));
+        }
+        let (winning_addr, conn) = happy_eyeballs_connect(
+            &self.inner.transport,
+            &candidates,
+            expect,
+            bridge_core::ConnectionKind::Interactive,
+        )
+        .await
+        .map_err(|e| match e {
+            TransportError::NotPaired => {
+                NodeError::Pairing("the other device is not accepting pairing requests".into())
+            }
+            other => NodeError::Transport(other),
+        })?;
+        let peer = conn.peer();
+        let (mut send, mut recv) = conn.open_bi(100).await?;
+        send.write_all(&[ChannelClass::Control.stream_tag()])
+            .await?;
+
+        let hello = ClientHello {
+            protocol: self.inner.protocol,
+            app_version: BoundedString::truncating(env!("CARGO_PKG_VERSION")),
+            device_id: self.device_id(),
+            name: BoundedString::truncating(&self.inner.name),
+            platform: self.inner.platform,
+            features: BoundedVec::new(),
+            intent: Intent::Normal,
+            resume: None,
+        };
+        send_control_frame(&mut send, hello.into()).await?;
+
+        let mut decoder = FrameDecoder::new(ChannelClass::Control.max_frame_len());
+        let frame = match read_one_frame(&mut recv, &mut decoder, PAIR_APPROVAL_TIMEOUT).await {
+            Ok(f) => f,
+            Err(e) => {
+                conn.close(CloseCode::PAIRING_FAILED, "approval timeout");
+                return Err(NodeError::Pairing(e));
+            }
+        };
+        let env = Envelope::parse(&frame)
+            .map_err(|e| NodeError::Pairing(format!("bad pairing reply: {e}")))?;
+        let msg = ControlMessage::from_envelope(&env)
+            .map_err(|e| NodeError::Pairing(format!("bad pairing reply: {e}")))?;
+
+        match msg {
+            ControlMessage::ServerHello(sh) => {
+                if sh.device_id != peer {
+                    conn.close(CloseCode::PROTOCOL_VIOLATION, "mismatched identity");
+                    return Err(NodeError::Pairing(
+                        "peer identity does not match certificate".into(),
+                    ));
+                }
+                if check_compatibility(self.inner.protocol, sh.protocol).is_err() {
+                    conn.close(CloseCode::INCOMPATIBLE_VERSION, "incompatible protocol");
+                    return Err(NodeError::Pairing("incompatible protocol version".into()));
+                }
+                let mut trusted = TrustedPeer::own_device(peer);
+                trusted.name = Some(sh.name.to_string());
+                trusted.addrs = vec![winning_addr];
+                self.inner.trust.insert(trusted);
+                conn.close(CloseCode::NORMAL, "pairing approved");
+
+                let mut dial_list = vec![winning_addr];
+                for a in candidates {
+                    if !dial_list.contains(&a) {
+                        dial_list.push(a);
+                    }
+                }
+                self.dial_addrs(dial_list, peer);
+                if !self
+                    .wait_connected(peer, true, Duration::from_secs(10))
+                    .await
+                {
+                    return Err(NodeError::Pairing(
+                        "paired, but failed to establish session".into(),
+                    ));
+                }
+                Ok(peer)
+            }
+            ControlMessage::Reject(r) => {
+                conn.close(r.code, "rejected");
+                Err(NodeError::Pairing(r.message.to_string()))
+            }
+            _ => {
+                conn.close(CloseCode::PROTOCOL_VIOLATION, "unexpected pairing reply");
+                Err(NodeError::Pairing("unexpected reply from peer".into()))
+            }
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -725,6 +1016,279 @@ impl NodeHandle {
             .map_err(|_| TransportError::Other("node stopped".into()))?;
         Ok((id, closed_rx))
     }
+
+    async fn attach_with_buffered_control(
+        &self,
+        conn: Arc<dyn Connection>,
+        mut send: Box<dyn SendStream>,
+        mut recv: Box<dyn RecvStream>,
+        first_frame: Vec<u8>,
+        decoder: FrameDecoder,
+    ) -> Result<(ConnId, oneshot::Receiver<CloseInfo>), TransportError> {
+        let PeerAddr::Ip(remote) = conn.remote();
+        self.inner.bulk.note_peer(conn.peer(), remote);
+        let id = self.next_conn();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        let input = self.inner.input.clone();
+        let (writer, writer_rx) = mpsc::unbounded_channel::<WriterMsg>();
+        tokio::spawn(async move { write_frames(&mut *send, writer_rx).await });
+        input
+            .send(Input::Connected {
+                id,
+                conn,
+                role: Role::Responder,
+                control: writer,
+                closed: closed_tx,
+                pair: None,
+            })
+            .map_err(|_| TransportError::Other("node stopped".into()))?;
+        input
+            .send(Input::Frame {
+                conn: id,
+                channel: ChannelClass::Control,
+                bytes: first_frame,
+            })
+            .map_err(|_| TransportError::Other("node stopped".into()))?;
+        let input2 = input.clone();
+        tokio::spawn(async move {
+            read_frames_with_decoder(id, ChannelClass::Control, &mut *recv, input2, decoder).await
+        });
+        Ok((id, closed_rx))
+    }
+}
+
+async fn send_control_frame(
+    send: &mut Box<dyn SendStream>,
+    msg: ControlMessage,
+) -> Result<(), TransportError> {
+    let env = msg
+        .to_envelope()
+        .map_err(|e| TransportError::Other(e.to_string()))?
+        .to_bytes();
+    let mut frame = Vec::with_capacity(env.len() + 5);
+    encode_frame(&env, ChannelClass::Control.max_frame_len(), &mut frame)
+        .map_err(|e| TransportError::Other(e.to_string()))?;
+    send.write_all(&frame).await
+}
+
+async fn read_one_frame(
+    recv: &mut Box<dyn RecvStream>,
+    decoder: &mut FrameDecoder,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(timeout, async {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            match decoder.next_frame() {
+                Ok(Some(frame)) => return Ok(frame),
+                Ok(None) => {}
+                Err(e) => return Err(format!("malformed frame: {e}")),
+            }
+            match recv.read(&mut buf).await {
+                Ok(Some(n)) => decoder.push(&buf[..n]),
+                Ok(None) => return Err("the connection closed".into()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "pairing timed out".to_owned())?
+}
+
+async fn handle_incoming_unpaired(node: NodeHandle, conn: Arc<dyn Connection>) {
+    let peer = conn.peer();
+    let PeerAddr::Ip(remote) = conn.remote();
+    let Ok(Ok((mut send, mut recv))) =
+        tokio::time::timeout(Duration::from_secs(5), conn.accept_bi()).await
+    else {
+        conn.close(CloseCode::PROTOCOL_VIOLATION, "control stream timeout");
+        return;
+    };
+    let mut tag = [0u8; 1];
+    if tokio::time::timeout(Duration::from_secs(5), read_exact(&mut recv, &mut tag))
+        .await
+        .is_err_and(|_| true)
+        || tag[0] != ChannelClass::Control.stream_tag()
+    {
+        conn.close(
+            CloseCode::PROTOCOL_VIOLATION,
+            "first stream must be control",
+        );
+        return;
+    }
+
+    let mut decoder = FrameDecoder::new(ChannelClass::Control.max_frame_len());
+    let Ok(first_frame) = read_one_frame(&mut recv, &mut decoder, Duration::from_secs(5)).await
+    else {
+        conn.close(CloseCode::PROTOCOL_VIOLATION, "missing client hello");
+        return;
+    };
+    let Ok(env) = Envelope::parse(&first_frame) else {
+        conn.close(CloseCode::PROTOCOL_VIOLATION, "bad envelope");
+        return;
+    };
+    let Ok(ControlMessage::ClientHello(hello)) = ControlMessage::from_envelope(&env) else {
+        conn.close(CloseCode::PROTOCOL_VIOLATION, "expected client hello");
+        return;
+    };
+
+    if hello.intent == Intent::Pair {
+        // Standard SPAKE2 6-digit code or QR flow: hand directly to Core.
+        if let Err(e) = node
+            .attach_with_buffered_control(conn, send, recv, first_frame, decoder)
+            .await
+        {
+            debug!(%peer, "incoming SPAKE2 pairing attach failed: {e}");
+        }
+        return;
+    }
+
+    // Confirmation-based pairing without code: requires an open pairing window.
+    if hello.device_id != peer {
+        conn.close(CloseCode::PROTOCOL_VIOLATION, "identity mismatch");
+        return;
+    }
+    if check_compatibility(node.inner.protocol, hello.protocol).is_err() {
+        let _ = send_control_frame(
+            &mut send,
+            Reject {
+                code: CloseCode::INCOMPATIBLE_VERSION,
+                protocol: node.inner.protocol,
+                message: BoundedString::truncating("incompatible protocol version"),
+            }
+            .into(),
+        )
+        .await;
+        let _ = send.finish();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        conn.close(CloseCode::INCOMPATIBLE_VERSION, "incompatible protocol");
+        return;
+    }
+    if !node.inner.trust.pairing_open() {
+        let _ = send_control_frame(
+            &mut send,
+            Reject {
+                code: CloseCode::NOT_PAIRED,
+                protocol: node.inner.protocol,
+                message: BoundedString::truncating("this device is not paired"),
+            }
+            .into(),
+        )
+        .await;
+        let _ = send.finish();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        conn.close(CloseCode::NOT_PAIRED, "not paired");
+        return;
+    }
+
+    let (decision_tx, decision_rx) = oneshot::channel::<bool>();
+    let req = IncomingPairRequest {
+        device: peer,
+        fingerprint: peer.fingerprint(),
+        sas: derive_pairing_sas(node.device_id(), peer),
+        name: hello.name.to_string(),
+        platform: platform_label(hello.platform),
+        addr: Some(remote.to_string()),
+        received_at: unix_now(),
+        expires_secs: PAIR_APPROVAL_TIMEOUT.as_secs(),
+    };
+    let queued = {
+        let mut pending = node
+            .inner
+            .pending_pairings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        pending.retain(|_, e| !e.decision.is_closed());
+        if pending.len() >= MAX_PENDING_PAIRINGS && !pending.contains_key(&peer) {
+            false
+        } else {
+            pending.insert(
+                peer,
+                PendingPairEntry {
+                    info: req.clone(),
+                    decision: decision_tx,
+                },
+            );
+            true
+        }
+    };
+    if !queued {
+        let _ = send_control_frame(
+            &mut send,
+            Reject {
+                code: CloseCode::PAIRING_FAILED,
+                protocol: node.inner.protocol,
+                message: BoundedString::truncating("too many pending pairing requests"),
+            }
+            .into(),
+        )
+        .await;
+        let _ = send.finish();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        conn.close(CloseCode::PAIRING_FAILED, "too many pending requests");
+        return;
+    }
+    let _ = node
+        .inner
+        .events
+        .send(NodeEvent::IncomingPairingRequest(req));
+
+    let approved = tokio::select! {
+        res = decision_rx => res.unwrap_or(false),
+        _ = conn.closed() => {
+            node.inner
+                .pending_pairings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&peer);
+            return;
+        }
+        _ = tokio::time::sleep(PAIR_APPROVAL_TIMEOUT) => {
+            node.inner
+                .pending_pairings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&peer);
+            false
+        }
+    };
+
+    if approved {
+        let mut trusted = TrustedPeer::own_device(peer);
+        trusted.name = Some(hello.name.to_string());
+        trusted.addrs = vec![remote];
+        node.inner.trust.insert(trusted);
+        node.close_pairing();
+
+        let reply = ServerHello {
+            protocol: node.inner.protocol,
+            app_version: BoundedString::truncating(env!("CARGO_PKG_VERSION")),
+            device_id: node.device_id(),
+            name: BoundedString::truncating(&node.inner.name),
+            platform: node.inner.platform,
+            features: BoundedVec::new(),
+            negotiated: BoundedVec::new(),
+            session: SessionToken([0; 16]),
+        };
+        let _ = send_control_frame(&mut send, reply.into()).await;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+        conn.close(CloseCode::NORMAL, "pairing approved");
+    } else {
+        let _ = send_control_frame(
+            &mut send,
+            Reject {
+                code: CloseCode::PAIRING_FAILED,
+                protocol: node.inner.protocol,
+                message: BoundedString::truncating("pairing declined"),
+            }
+            .into(),
+        )
+        .await;
+        let _ = send.finish();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        conn.close(CloseCode::PAIRING_FAILED, "pairing declined");
+    }
 }
 
 async fn accept_loop(node: NodeHandle) {
@@ -740,8 +1304,12 @@ async fn accept_loop(node: NodeHandle) {
                 let node = node.clone();
                 tokio::spawn(async move {
                     let peer = conn.peer();
-                    if let Err(e) = node.attach(conn, Role::Responder, None).await {
-                        debug!(%peer, "incoming connection failed: {e}");
+                    if node.inner.trust.is_trusted(&peer) {
+                        if let Err(e) = node.attach(conn, Role::Responder, None).await {
+                            debug!(%peer, "incoming connection failed: {e}");
+                        }
+                    } else {
+                        handle_incoming_unpaired(node, conn).await;
                     }
                 });
             }
@@ -752,46 +1320,152 @@ async fn accept_loop(node: NodeHandle) {
 
 async fn discovery_loop(node: NodeHandle, mut events: mpsc::UnboundedReceiver<DiscoveryEvent>) {
     while let Some(ev) = events.recv().await {
-        match &ev {
-            DiscoveryEvent::Found(d) => {
+        let ev = match ev {
+            DiscoveryEvent::Found(mut d) => {
+                let sorted = sort_and_filter_peer_addrs(d.addrs.iter().copied());
+                if !sorted.is_empty() {
+                    d.addrs = sorted;
+                }
                 node.inner
                     .nearby
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(d.id, d.clone());
-                let trusted = node.inner.trust.get(&d.id).is_some();
-                if trusted
-                    && d.state != AdState::Left
-                    && !node.is_connected(&d.id)
-                    && let Some(addr) = preferred_addr(&d.addrs)
-                {
-                    node.dial(addr, d.id);
+                if let Some(trusted) = node.inner.trust.get(&d.id) {
+                    if node.inner.trust.note_discovered_addrs(&d.id, &d.addrs) {
+                        info!(peer = %d.id.fingerprint(), addrs = ?d.addrs, "updated trusted peer DHCP address from discovery");
+                    }
+                    if d.state != AdState::Left && !d.addrs.is_empty() {
+                        let mut merged = d.addrs.clone();
+                        for old in trusted.addrs {
+                            if !merged.contains(&old) {
+                                merged.push(old);
+                            }
+                        }
+                        node.dial_addrs(merged, d.id);
+                    }
                 }
+                DiscoveryEvent::Found(d)
             }
             DiscoveryEvent::Lost(id) => {
                 node.inner
                     .nearby
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .remove(id);
+                    .remove(&id);
+                DiscoveryEvent::Lost(id)
             }
-        }
+        };
         let _ = node.inner.events.send(NodeEvent::Nearby(ev));
     }
 }
 
-/// IPv4 LAN addresses first: link-local IPv6 needs a scope id that is easy to get wrong.
-fn preferred_addr(addrs: &[SocketAddr]) -> Option<SocketAddr> {
-    addrs
-        .iter()
-        .find(|a| a.is_ipv4() && !a.ip().is_loopback())
-        .or_else(|| addrs.iter().find(|a| !a.ip().is_loopback()))
-        .or_else(|| addrs.first())
-        .copied()
+fn error_rank(err: &TransportError) -> u8 {
+    match err {
+        TransportError::NotPaired | TransportError::WrongPeer => 3,
+        TransportError::BadIdentity(_) | TransportError::Tls(_) => 2,
+        TransportError::Closed(_) | TransportError::Other(_) => 1,
+        TransportError::TimedOut | TransportError::Io(_) => 0,
+    }
 }
 
-async fn dial_loop(node: NodeHandle, addr: SocketAddr, peer: DeviceId) {
+/// RFC 8305-style staggered parallel connection racing across all candidate addresses.
+async fn happy_eyeballs_connect(
+    transport: &Arc<QuicTransport>,
+    addrs: &[SocketAddr],
+    expect: ExpectedPeer,
+    kind: bridge_core::ConnectionKind,
+) -> Result<(SocketAddr, Arc<dyn Connection>), TransportError> {
+    if addrs.is_empty() {
+        return Err(TransportError::Other("no peer addresses".into()));
+    }
+    if addrs.len() == 1 {
+        let addr = addrs[0];
+        let conn = tokio::time::timeout(
+            CONNECT_ATTEMPT_TIMEOUT,
+            transport.connect(PeerAddr::Ip(addr), expect, kind),
+        )
+        .await
+        .map_err(|_| TransportError::TimedOut)??;
+        return Ok((addr, conn));
+    }
+
+    let mut set: JoinSet<ConnectOutcome> = JoinSet::new();
+    let spawn_one = |set: &mut JoinSet<_>, addr: SocketAddr| {
+        let t = transport.clone();
+        set.spawn(async move {
+            let res = match tokio::time::timeout(
+                CONNECT_ATTEMPT_TIMEOUT,
+                t.connect(PeerAddr::Ip(addr), expect, kind),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(_) => Err(TransportError::TimedOut),
+            };
+            (addr, res)
+        });
+    };
+
+    spawn_one(&mut set, addrs[0]);
+    let mut next_idx = 1usize;
+    let mut best_err: Option<TransportError> = None;
+
+    while next_idx < addrs.len() || !set.is_empty() {
+        if next_idx < addrs.len() {
+            tokio::select! {
+                res = set.join_next() => {
+                    match res {
+                        Some(Ok((addr, Ok(conn)))) => {
+                            set.abort_all();
+                            return Ok((addr, conn));
+                        }
+                        Some(Ok((_, Err(e)))) => {
+                            if best_err.as_ref().is_none_or(|b| error_rank(&e) > error_rank(b)) {
+                                best_err = Some(e);
+                            }
+                            spawn_one(&mut set, addrs[next_idx]);
+                            next_idx += 1;
+                        }
+                        Some(Err(_)) | None => {
+                            spawn_one(&mut set, addrs[next_idx]);
+                            next_idx += 1;
+                        }
+                    }
+                }
+                _ = tokio::time::sleep(HAPPY_EYEBALLS_STAGGER) => {
+                    spawn_one(&mut set, addrs[next_idx]);
+                    next_idx += 1;
+                }
+            }
+        } else {
+            let Some(res) = set.join_next().await else {
+                break;
+            };
+            match res {
+                Ok((addr, Ok(conn))) => {
+                    set.abort_all();
+                    return Ok((addr, conn));
+                }
+                Ok((_, Err(e))) => {
+                    if best_err
+                        .as_ref()
+                        .is_none_or(|b| error_rank(&e) > error_rank(b))
+                    {
+                        best_err = Some(e);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    Err(best_err.unwrap_or(TransportError::TimedOut))
+}
+
+async fn dial_loop(node: NodeHandle, addrs: Vec<SocketAddr>, peer: DeviceId) {
     let mut backoff = Duration::from_millis(250);
+    let primary_addr = addrs[0];
     loop {
         // Never race a connection the peer already has with us.
         let mut connected = node.inner.connected.clone();
@@ -806,43 +1480,44 @@ async fn dial_loop(node: NodeHandle, addr: SocketAddr, peer: DeviceId) {
             return;
         }
         let started = Instant::now();
-        let result = node
-            .inner
-            .transport
-            .connect(
-                PeerAddr::Ip(addr),
-                ExpectedPeer::Device(peer),
-                bridge_core::ConnectionKind::Interactive,
-            )
-            .await;
-        let stop = match result {
-            Ok(conn) => match node.attach(conn, Role::Initiator, None).await {
+        let result = happy_eyeballs_connect(
+            &node.inner.transport,
+            &addrs,
+            ExpectedPeer::Device(peer),
+            bridge_core::ConnectionKind::Interactive,
+        )
+        .await;
+        let (last_addr, stop) = match result {
+            Ok((addr, conn)) => match node.attach(conn, Role::Initiator, None).await {
                 Ok((_, closed)) => match closed.await {
-                    Ok(info) => permanent(&info),
+                    Ok(info) => (addr, permanent(&info)),
                     Err(_) => return,
                 },
                 Err(e) => {
                     debug!(%addr, "attach failed: {e}");
-                    None
+                    (addr, None)
                 }
             },
-            Err(TransportError::NotPaired) => {
-                Some("the peer does not trust this device".to_owned())
-            }
-            Err(TransportError::WrongPeer) => {
-                Some("another device answered at this address".to_owned())
-            }
+            Err(TransportError::NotPaired) => (
+                primary_addr,
+                Some("the peer does not trust this device".to_owned()),
+            ),
+            Err(TransportError::WrongPeer) => (
+                primary_addr,
+                Some("another device answered at this address".to_owned()),
+            ),
             Err(e) => {
-                debug!(%addr, "dial failed: {e}");
-                None
+                debug!(?addrs, "dial failed: {e}");
+                (primary_addr, None)
             }
         };
         if let Some(reason) = stop {
-            info!(%addr, %peer, "giving up: {reason}");
-            let _ = node
-                .inner
-                .events
-                .send(NodeEvent::DialStopped { addr, peer, reason });
+            info!(addr = %last_addr, %peer, "giving up: {reason}");
+            let _ = node.inner.events.send(NodeEvent::DialStopped {
+                addr: last_addr,
+                peer,
+                reason,
+            });
             return;
         }
         if started.elapsed() > STABLE_CONNECTION {
@@ -920,13 +1595,25 @@ async fn read_frames(
     recv: &mut dyn RecvStream,
     input: mpsc::UnboundedSender<Input>,
 ) {
-    let mut decoder = FrameDecoder::new(channel.max_frame_len());
+    read_frames_with_decoder(
+        conn,
+        channel,
+        recv,
+        input,
+        FrameDecoder::new(channel.max_frame_len()),
+    )
+    .await;
+}
+
+async fn read_frames_with_decoder(
+    conn: ConnId,
+    channel: ChannelClass,
+    recv: &mut dyn RecvStream,
+    input: mpsc::UnboundedSender<Input>,
+    mut decoder: FrameDecoder,
+) {
     let mut buf = vec![0u8; 16 * 1024];
     loop {
-        match recv.read(&mut buf).await {
-            Ok(Some(n)) => decoder.push(&buf[..n]),
-            Ok(None) | Err(_) => return,
-        }
         loop {
             match decoder.next_frame() {
                 Ok(Some(frame)) => {
@@ -950,6 +1637,10 @@ async fn read_frames(
                     return;
                 }
             }
+        }
+        match recv.read(&mut buf).await {
+            Ok(Some(n)) => decoder.push(&buf[..n]),
+            Ok(None) | Err(_) => return,
         }
     }
 }

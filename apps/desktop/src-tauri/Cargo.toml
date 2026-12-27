@@ -26,6 +26,7 @@ bridge-ipc = { path = "../../../crates/ipc" }
 futures-util = "0.3"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2", "system-proxy"] }
+ring = "0.17.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }

@@ -54,7 +54,7 @@ jobs:
         with:
           workspaces: |
             . -> target
-            apps/desktop/src-tauri -> target
+            apps/desktop/src-tauri -> apps/desktop/src-tauri/target
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -160,15 +160,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Generate SHA256SUMS and update.json
+      - name: Generate SHA256SUMS, update.json, and optional update.json.sig
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets --skip-existing
+          sig_args=()
+          upload_files=(update.json SHA256SUMS)
+          if [ -n "${UPDATE_SIGNING_KEY:-}" ]; then
+            sig_args=(--out-sig update.json.sig)
+            upload_files+=(update.json.sig)
+          fi
           node .github/scripts/make-update-manifest.mjs \
             --tag "$TAG" \
             --repo "${{ github.repository }}" \
             --dir release-assets \
             --notes-file .github/release-notes.md \
             --out-manifest update.json \
-            --out-sums SHA256SUMS
-          gh release upload "$TAG" update.json SHA256SUMS --clobber
+            --out-sums SHA256SUMS \
+            "${sig_args[@]}"
+          gh release upload "$TAG" "${upload_files[@]}" --clobber

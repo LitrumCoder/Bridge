@@ -704,6 +704,7 @@ async fn forward_node_events(
                 NodeEvent::StateChanged(state) => listener.on_event(FfiNodeEvent::StateChanged {
                     state: state_label(state),
                 }),
+                NodeEvent::IncomingPairingRequest(_) => {}
             },
             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                 debug!(skipped, "ffi node event listener lagged");

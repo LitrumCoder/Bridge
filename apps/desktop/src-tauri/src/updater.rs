@@ -1,13 +1,16 @@
-//! Background GitHub Releases auto-updater using static `update.json` (no API rate limits),
-//! strict HTTPS host allowlist, and mandatory SHA-256 verification before launching installers.
+//! Background GitHub Releases auto-updater using static `update.json`, strict HTTPS host
+//! allowlist, HTTP `Range` (`206 Partial Content`) download resume, `ETag`/`304 Not Modified`,
+//! Stable/Beta channels, optional Ed25519 manifest signature (`update.json.sig` via `ring`),
+//! and mandatory full-file SHA-256 verification before launching installers.
 
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use reqwest::Url;
+use reqwest::{StatusCode, Url, header};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,16 +19,41 @@ use tokio::io::AsyncWriteExt;
 
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/LitrumCoder/Bridge/releases/latest/download/update.json";
+pub const DEFAULT_BETA_RELEASES_URL: &str =
+    "https://api.github.com/repos/LitrumCoder/Bridge/releases?per_page=10";
 pub const UPDATE_EVENT: &str = "update-status";
 
 const ALLOWED_HOSTS: &[&str] = &[
     "github.com",
+    "api.github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
 const MAX_REDIRECTS: usize = 8;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+const MAX_SIGNATURE_BYTES: usize = 1024;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(200);
+
+/// Injection-free silent NSIS upgrade + safe relaunch script: paths are passed strictly
+/// via environment variables (`BRIDGE_INSTALLER_PATH`, `BRIDGE_RELAUNCH_EXE`).
+#[cfg(any(windows, test))]
+const SILENT_NSIS_RELAUNCH_SCRIPT: &str = "\
+$inst = $env:BRIDGE_INSTALLER_PATH; \
+$app = $env:BRIDGE_RELAUNCH_EXE; \
+if ($inst -and (Test-Path -LiteralPath $inst)) { \
+  Start-Process -FilePath $inst -ArgumentList '/S' -Wait -WindowStyle Hidden; \
+  if ($app -and (Test-Path -LiteralPath $app)) { \
+    Start-Process -FilePath $app \
+  } \
+}";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -40,6 +68,10 @@ pub enum UpdateState {
         asset: String,
         downloaded: u64,
         total: Option<u64>,
+        #[serde(default)]
+        bytes_per_sec: Option<u64>,
+        #[serde(default)]
+        eta_secs: Option<u64>,
         notes: String,
         html_url: String,
     },
@@ -78,10 +110,48 @@ pub struct ManifestAsset {
     pub sha256: String,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
+struct GithubReleaseEntry {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct PersistedPrefs {
     #[serde(default = "default_true")]
     auto_update: bool,
+    #[serde(default)]
+    channel: UpdateChannel,
+    #[serde(default)]
+    skip_version: Option<String>,
+    #[serde(default)]
+    last_etag: Option<String>,
+    #[serde(default)]
+    last_etag_url: Option<String>,
+}
+
+impl Default for PersistedPrefs {
+    fn default() -> Self {
+        Self {
+            auto_update: true,
+            channel: UpdateChannel::Stable,
+            skip_version: None,
+            last_etag: None,
+            last_etag_url: None,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -90,7 +160,7 @@ fn default_true() -> bool {
 
 struct Inner {
     state: UpdateState,
-    auto_update: bool,
+    prefs: PersistedPrefs,
     in_progress: bool,
 }
 
@@ -99,7 +169,10 @@ pub struct Updater {
     inner: Arc<Mutex<Inner>>,
     current_version: String,
     manifest_url: String,
+    beta_url: String,
+    manifest_url_overridden: bool,
     allow_loopback: bool,
+    public_key: Option<[u8; 32]>,
     config_path: PathBuf,
     cache_dir: PathBuf,
 }
@@ -110,20 +183,34 @@ impl Updater {
         let override_url = std::env::var("BRIDGE_UPDATE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let beta_override = std::env::var("BRIDGE_BETA_UPDATE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         let allow_loopback = override_url
             .as_deref()
+            .or(beta_override.as_deref())
             .and_then(|u| Url::parse(u).ok())
             .is_some_and(|u| is_loopback_host(u.host_str()));
+        let manifest_url_overridden = override_url.is_some();
         let manifest_url = override_url.unwrap_or_else(|| DEFAULT_MANIFEST_URL.to_owned());
+        let beta_url = beta_override.unwrap_or_else(|| DEFAULT_BETA_RELEASES_URL.to_owned());
+        let public_key = std::env::var("BRIDGE_UPDATE_PUBKEY")
+            .ok()
+            .or_else(|| option_env!("BRIDGE_UPDATE_PUBKEY").map(str::to_owned))
+            .and_then(|raw| decode_ed25519_pubkey(&raw));
         let config_path = default_config_dir().join("bridge").join("updater.json");
         let cache_dir = default_cache_dir().join("bridge").join("updates");
-        Self::with_paths(
+        let mut u = Self::with_paths(
             current_version,
             manifest_url,
             allow_loopback,
             config_path,
             cache_dir,
-        )
+        );
+        u.beta_url = beta_url;
+        u.manifest_url_overridden = manifest_url_overridden;
+        u.public_key = public_key;
+        u
     }
 
     pub fn with_paths(
@@ -133,20 +220,36 @@ impl Updater {
         config_path: PathBuf,
         cache_dir: PathBuf,
     ) -> Self {
-        let auto_update = load_prefs(&config_path).auto_update;
+        let prefs = load_prefs(&config_path);
         cleanup_old_cache(&cache_dir, &current_version);
+        let manifest_url_overridden = manifest_url != DEFAULT_MANIFEST_URL;
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 state: UpdateState::Idle,
-                auto_update,
+                prefs,
                 in_progress: false,
             })),
             current_version,
+            beta_url: DEFAULT_BETA_RELEASES_URL.to_owned(),
             manifest_url,
+            manifest_url_overridden,
             allow_loopback,
+            public_key: None,
             config_path,
             cache_dir,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn with_beta_url(mut self, beta_url: String) -> Self {
+        self.beta_url = beta_url;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_public_key(mut self, public_key: [u8; 32]) -> Self {
+        self.public_key = Some(public_key);
+        self
     }
 
     pub fn current_version(&self) -> String {
@@ -165,20 +268,66 @@ impl Updater {
         self.inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .prefs
             .auto_update
     }
 
     pub fn set_auto_update(&self, enabled: bool) -> Result<(), String> {
-        {
+        let prefs = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            inner.auto_update = enabled;
-        }
-        save_prefs(
-            &self.config_path,
-            &PersistedPrefs {
-                auto_update: enabled,
-            },
-        )
+            inner.prefs.auto_update = enabled;
+            inner.prefs.clone()
+        };
+        save_prefs(&self.config_path, &prefs)
+    }
+
+    pub fn channel(&self) -> UpdateChannel {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .prefs
+            .channel
+    }
+
+    pub fn set_channel(&self, channel: UpdateChannel) -> Result<(), String> {
+        let prefs = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.prefs.channel != channel {
+                inner.prefs.channel = channel;
+                inner.prefs.last_etag = None;
+                inner.prefs.last_etag_url = None;
+            }
+            inner.prefs.clone()
+        };
+        save_prefs(&self.config_path, &prefs)
+    }
+
+    pub fn skip_version(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .prefs
+            .skip_version
+            .clone()
+    }
+
+    pub fn set_skip_version(&self, version: Option<String>) -> Result<(), String> {
+        let normalized = version
+            .map(|v| v.trim().trim_start_matches('v').to_owned())
+            .filter(|v| !v.is_empty());
+        let prefs = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.prefs.skip_version = normalized.clone();
+            if let Some(skip) = &normalized
+                && matches!(&inner.state, UpdateState::Ready { version, .. } if version == skip)
+            {
+                inner.state = UpdateState::UpToDate {
+                    current: self.current_version.clone(),
+                };
+            }
+            inner.prefs.clone()
+        };
+        save_prefs(&self.config_path, &prefs)
     }
 
     fn set_state(&self, app: Option<&AppHandle>, state: UpdateState) {
@@ -205,6 +354,25 @@ impl Updater {
         inner.in_progress = false;
     }
 
+    fn stored_etag_for(&self, url: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if inner.prefs.last_etag_url.as_deref() == Some(url) {
+            inner.prefs.last_etag.clone()
+        } else {
+            None
+        }
+    }
+
+    fn store_etag(&self, url: &str, etag: Option<String>) {
+        let prefs = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.prefs.last_etag = etag;
+            inner.prefs.last_etag_url = Some(url.to_owned());
+            inner.prefs.clone()
+        };
+        let _ = save_prefs(&self.config_path, &prefs);
+    }
+
     pub async fn check_and_download(
         &self,
         app: Option<&AppHandle>,
@@ -213,7 +381,11 @@ impl Updater {
         if !self.try_begin() {
             return self.status();
         }
-        let result = self.run_check_and_download(app).await;
+        let prev_ready = match self.status() {
+            r @ UpdateState::Ready { .. } => Some(r),
+            _ => None,
+        };
+        let result = self.run_check_and_download(app, prev_ready).await;
         let next = match result {
             Ok(state) => state,
             Err(err) if silent_errors => {
@@ -227,26 +399,145 @@ impl Updater {
         next
     }
 
-    async fn run_check_and_download(&self, app: Option<&AppHandle>) -> Result<UpdateState, String> {
+    /// Background check variant that returns `Err` on transient network failures so the
+    /// scheduler can apply exponential backoff while still keeping silent UI state.
+    pub async fn background_check(&self, app: Option<&AppHandle>) -> Result<UpdateState, String> {
+        if !self.try_begin() {
+            return Ok(self.status());
+        }
+        let prev_ready = match self.status() {
+            r @ UpdateState::Ready { .. } => Some(r),
+            _ => None,
+        };
+        let result = self.run_check_and_download(app, prev_ready).await;
+        match &result {
+            Ok(state) => self.set_state(app, state.clone()),
+            Err(_) => self.set_state(app, UpdateState::Idle),
+        }
+        self.finish();
+        result
+    }
+
+    async fn resolve_manifest_url(
+        &self,
+        client: &reqwest::Client,
+        channel: UpdateChannel,
+    ) -> Result<Url, String> {
+        let raw_url = match channel {
+            UpdateChannel::Stable => self.manifest_url.clone(),
+            UpdateChannel::Beta => {
+                if self.beta_url != DEFAULT_BETA_RELEASES_URL || !self.manifest_url_overridden {
+                    self.beta_url.clone()
+                } else {
+                    self.manifest_url.clone()
+                }
+            }
+        };
+        let parsed =
+            Url::parse(&raw_url).map_err(|e| format!("invalid update manifest URL: {e}"))?;
+        if !is_allowed_download_url(&parsed, self.allow_loopback) {
+            return Err("update manifest URL host is not allowed".into());
+        }
+        if channel == UpdateChannel::Beta
+            && (parsed.path().contains("/releases") && !parsed.path().ends_with(".json"))
+        {
+            let resp = client
+                .get(parsed)
+                .header(header::ACCEPT, "application/vnd.github+json")
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|e| format!("cannot fetch beta releases list: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "beta releases endpoint returned HTTP {}",
+                    resp.status()
+                ));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("cannot read beta releases list: {e}"))?;
+            if bytes.len() > MAX_MANIFEST_BYTES {
+                return Err("beta releases payload is too large".into());
+            }
+            let entries: Vec<GithubReleaseEntry> = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("invalid beta releases JSON: {e}"))?;
+            let chosen = entries
+                .into_iter()
+                .filter(|r| !r.draft)
+                .filter_map(|r| {
+                    let ver = parse_version(&r.tag_name)?;
+                    let asset_url = r
+                        .assets
+                        .into_iter()
+                        .find(|a| a.name == "update.json")
+                        .map(|a| a.browser_download_url)?;
+                    Some((ver, r.prerelease, asset_url))
+                })
+                .max_by(|a, b| a.0.cmp(&b.0))
+                .ok_or_else(|| "no beta release with update.json found".to_owned())?;
+            let resolved = Url::parse(&chosen.2)
+                .map_err(|e| format!("invalid beta manifest asset URL: {e}"))?;
+            if !is_allowed_download_url(&resolved, self.allow_loopback) {
+                return Err("beta manifest asset URL host is not allowed".into());
+            }
+            return Ok(resolved);
+        }
+        Ok(parsed)
+    }
+
+    async fn run_check_and_download(
+        &self,
+        app: Option<&AppHandle>,
+        prev_ready: Option<UpdateState>,
+    ) -> Result<UpdateState, String> {
         self.set_state(app, UpdateState::Checking);
         install_rustls_provider();
         let client = build_client(self.allow_loopback)?;
+        let channel = self.channel();
+        let skip_version = self.skip_version();
 
-        let manifest_url = Url::parse(&self.manifest_url)
-            .map_err(|e| format!("invalid update manifest URL: {e}"))?;
-        if !is_allowed_download_url(&manifest_url, self.allow_loopback) {
-            return Err("update manifest URL host is not allowed".into());
+        let manifest_url = self.resolve_manifest_url(&client, channel).await?;
+        let manifest_url_str = manifest_url.as_str().to_owned();
+
+        let mut req = client
+            .get(manifest_url.clone())
+            .timeout(Duration::from_secs(20));
+        if let Some(etag) = self.stored_etag_for(&manifest_url_str) {
+            req = req.header(header::IF_NONE_MATCH, etag);
         }
-
-        let resp = client
-            .get(manifest_url)
-            .timeout(Duration::from_secs(20))
+        let resp = req
             .send()
             .await
             .map_err(|e| format!("cannot fetch update manifest: {e}"))?;
+
+        if resp.status() == StatusCode::NOT_MODIFIED {
+            if let Some(UpdateState::Ready {
+                ref version,
+                ref file_path,
+                ..
+            }) = prev_ready
+                && skip_version.as_deref() != Some(version.as_str())
+                && Path::new(file_path).is_file()
+            {
+                return Ok(prev_ready.unwrap_or(UpdateState::UpToDate {
+                    current: self.current_version.clone(),
+                }));
+            }
+            return Ok(UpdateState::UpToDate {
+                current: self.current_version.clone(),
+            });
+        }
+
         if !resp.status().is_success() {
             return Err(format!("update manifest returned HTTP {}", resp.status()));
         }
+        let new_etag = resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let body = resp
             .bytes()
             .await
@@ -254,14 +545,59 @@ impl Updater {
         if body.len() > MAX_MANIFEST_BYTES {
             return Err("update manifest is too large".into());
         }
+
+        // Optional Ed25519 signature verification (`update.json.sig`) when a public key is configured.
+        if let Some(pubkey) = self.public_key {
+            let sig_url = manifest_sig_url(&manifest_url)?;
+            if !is_allowed_download_url(&sig_url, self.allow_loopback) {
+                return Err("update manifest signature URL host is not allowed".into());
+            }
+            let sig_resp = client
+                .get(sig_url)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|e| format!("cannot fetch update manifest signature: {e}"))?;
+            if !sig_resp.status().is_success() {
+                return Err(format!(
+                    "update manifest signature returned HTTP {}",
+                    sig_resp.status()
+                ));
+            }
+            let sig_bytes = sig_resp
+                .bytes()
+                .await
+                .map_err(|e| format!("cannot read update manifest signature: {e}"))?;
+            if sig_bytes.len() > MAX_SIGNATURE_BYTES {
+                return Err("update manifest signature is too large".into());
+            }
+            let sig_text = std::str::from_utf8(&sig_bytes)
+                .map_err(|_| "update manifest signature is not valid UTF-8".to_owned())?;
+            verify_manifest_signature(&body, sig_text, &pubkey)?;
+        }
+
         let manifest: UpdateManifest = serde_json::from_slice(&body)
             .map_err(|e| format!("invalid update manifest JSON: {e}"))?;
+
+        if let Some(etag) = new_etag {
+            self.store_etag(&manifest_url_str, Some(etag));
+        }
 
         let current = parse_version(&self.current_version)
             .ok_or_else(|| format!("invalid current version: {}", self.current_version))?;
         let candidate = parse_version(&manifest.version)
             .ok_or_else(|| format!("invalid remote version: {}", manifest.version))?;
+        if channel == UpdateChannel::Stable && !candidate.pre.is_empty() {
+            return Ok(UpdateState::UpToDate {
+                current: self.current_version.clone(),
+            });
+        }
         if candidate <= current {
+            return Ok(UpdateState::UpToDate {
+                current: self.current_version.clone(),
+            });
+        }
+        if skip_version.as_deref() == Some(candidate.to_string().as_str()) {
             return Ok(UpdateState::UpToDate {
                 current: self.current_version.clone(),
             });
@@ -298,54 +634,140 @@ impl Updater {
         }
 
         let part_path = version_dir.join(format!("{}.part", asset.name));
-        let _ = std::fs::remove_file(&part_path);
-        let download = client
-            .get(asset_url)
-            .send()
-            .await
-            .map_err(|e| format!("cannot download update: {e}"))?;
+        let mut existing_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        if existing_len > 0 {
+            if asset.size.is_some_and(|sz| existing_len == sz) {
+                if file_sha256_hex(&part_path).is_ok_and(|got| got == expected_sha) {
+                    std::fs::rename(&part_path, &final_path)
+                        .map_err(|e| format!("cannot finalize downloaded update: {e}"))?;
+                    return Ok(UpdateState::Ready {
+                        version: candidate.to_string(),
+                        asset: asset.name.clone(),
+                        file_path: final_path.to_string_lossy().into_owned(),
+                        sha256: expected_sha,
+                        notes: manifest.notes,
+                        html_url: manifest.html_url,
+                    });
+                }
+                let _ = std::fs::remove_file(&part_path);
+                existing_len = 0;
+            } else if asset.size.is_some_and(|sz| existing_len > sz) {
+                let _ = std::fs::remove_file(&part_path);
+                existing_len = 0;
+            }
+        }
+
+        let mut download = {
+            let mut req = client.get(asset_url.clone());
+            if existing_len > 0 {
+                req = req.header(header::RANGE, format!("bytes={existing_len}-"));
+            }
+            req.send()
+                .await
+                .map_err(|e| format!("cannot download update: {e}"))?
+        };
+
+        let mut resume_offset = 0u64;
+        if download.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            let _ = std::fs::remove_file(&part_path);
+            download = client
+                .get(asset_url.clone())
+                .send()
+                .await
+                .map_err(|e| format!("cannot download update after 416 fallback: {e}"))?;
+        } else if download.status() == StatusCode::PARTIAL_CONTENT && existing_len > 0 {
+            let range_ok = download
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .is_none_or(|cr| content_range_starts_at(cr, existing_len));
+            if range_ok {
+                resume_offset = existing_len;
+            } else {
+                let _ = std::fs::remove_file(&part_path);
+                download = client
+                    .get(asset_url.clone())
+                    .send()
+                    .await
+                    .map_err(|e| format!("cannot restart update download: {e}"))?;
+            }
+        }
+
         if !download.status().is_success() {
             return Err(format!(
                 "update download returned HTTP {}",
                 download.status()
             ));
         }
-        let total = asset.size.or_else(|| download.content_length());
+
+        let total = asset
+            .size
+            .or_else(|| {
+                download
+                    .headers()
+                    .get(header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range_total)
+            })
+            .or_else(|| download.content_length().map(|len| len + resume_offset));
+
+        let mut file = if resume_offset > 0 {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part_path)
+                .await
+                .map_err(|e| format!("cannot open partial update file: {e}"))?
+        } else {
+            tokio::fs::File::create(&part_path)
+                .await
+                .map_err(|e| format!("cannot create temp update file: {e}"))?
+        };
+
+        let mut downloaded = resume_offset;
+        let session_started = Instant::now();
+        let mut session_bytes = 0u64;
+        let mut last_emit = Instant::now();
+
         self.set_state(
             app,
             UpdateState::Downloading {
                 version: candidate.to_string(),
                 asset: asset.name.clone(),
-                downloaded: 0,
+                downloaded,
                 total,
+                bytes_per_sec: None,
+                eta_secs: None,
                 notes: manifest.notes.clone(),
                 html_url: manifest.html_url.clone(),
             },
         );
 
-        let mut file = tokio::fs::File::create(&part_path)
-            .await
-            .map_err(|e| format!("cannot create temp update file: {e}"))?;
-        let mut hasher = Sha256::new();
-        let mut downloaded = 0u64;
-        let mut last_emit = Instant::now();
         let mut stream = download.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(e) => {
-                    let _ = tokio::fs::remove_file(&part_path).await;
+                    // Flush and keep `.part` so the next check resumes via HTTP Range.
+                    let _ = file.flush().await;
                     return Err(format!("update stream interrupted: {e}"));
                 }
             };
-            hasher.update(&bytes);
             if let Err(e) = file.write_all(&bytes).await {
-                let _ = tokio::fs::remove_file(&part_path).await;
+                let _ = file.flush().await;
                 return Err(format!("cannot write update file: {e}"));
             }
-            downloaded += bytes.len() as u64;
+            let chunk_len = bytes.len() as u64;
+            downloaded += chunk_len;
+            session_bytes += chunk_len;
             if last_emit.elapsed() >= PROGRESS_THROTTLE {
                 last_emit = Instant::now();
+                let (bytes_per_sec, eta_secs) = compute_transfer_metrics(
+                    session_bytes,
+                    session_started.elapsed(),
+                    downloaded,
+                    total,
+                );
                 self.set_state(
                     app,
                     UpdateState::Downloading {
@@ -353,6 +775,8 @@ impl Updater {
                         asset: asset.name.clone(),
                         downloaded,
                         total,
+                        bytes_per_sec,
+                        eta_secs,
                         notes: manifest.notes.clone(),
                         html_url: manifest.html_url.clone(),
                     },
@@ -360,12 +784,12 @@ impl Updater {
             }
         }
         if let Err(e) = file.flush().await {
-            let _ = tokio::fs::remove_file(&part_path).await;
             return Err(format!("cannot flush update file: {e}"));
         }
         drop(file);
 
-        let actual_sha = to_hex(&hasher.finalize());
+        // Mandatory full-file SHA-256 verification across both resumed and new bytes.
+        let actual_sha = file_sha256_hex(&part_path)?;
         if actual_sha != expected_sha {
             let _ = std::fs::remove_file(&part_path);
             return Err("SHA-256 verification failed; downloaded file was discarded".into());
@@ -383,7 +807,12 @@ impl Updater {
         })
     }
 
+    #[allow(dead_code)]
     pub fn install(&self) -> Result<(), String> {
+        self.install_with_options(false)
+    }
+
+    pub fn install_with_options(&self, silent: bool) -> Result<(), String> {
         let (file_path, asset, expected_sha) = match self.status() {
             UpdateState::Ready {
                 file_path,
@@ -400,7 +829,7 @@ impl Updater {
         if actual_sha != expected_sha {
             return Err("cached update failed SHA-256 check before launch".into());
         }
-        launch_installer(&file_path, &asset)
+        launch_installer(&file_path, &asset, silent)
     }
 }
 
@@ -408,6 +837,88 @@ impl Default for Updater {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn compute_transfer_metrics(
+    session_bytes: u64,
+    elapsed: Duration,
+    downloaded: u64,
+    total: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let secs = elapsed.as_secs_f64();
+    if secs < 0.05 || session_bytes == 0 {
+        return (None, None);
+    }
+    let bps = (session_bytes as f64 / secs).round() as u64;
+    if bps == 0 {
+        return (None, None);
+    }
+    let eta = total.map(|t| t.saturating_sub(downloaded) / bps);
+    (Some(bps), eta)
+}
+
+fn content_range_starts_at(header_val: &str, expected_start: u64) -> bool {
+    let Some(rest) = header_val.trim().strip_prefix("bytes ") else {
+        return false;
+    };
+    let Some((start_str, _)) = rest.split_once('-') else {
+        return false;
+    };
+    start_str.trim().parse::<u64>().ok() == Some(expected_start)
+}
+
+fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let (_, total) = header_val.trim().split_once('/')?;
+    total.trim().parse::<u64>().ok()
+}
+
+pub fn manifest_sig_url(manifest_url: &Url) -> Result<Url, String> {
+    let mut sig_url = manifest_url.clone();
+    let new_path = format!("{}.sig", sig_url.path());
+    sig_url.set_path(&new_path);
+    Ok(sig_url)
+}
+
+pub fn decode_hex(raw: &str) -> Option<Vec<u8>> {
+    let s = raw.trim();
+    let (pairs, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn decode_ed25519_pubkey(raw: &str) -> Option<[u8; 32]> {
+    let bytes = decode_hex(raw)?;
+    bytes.try_into().ok()
+}
+
+pub fn verify_manifest_signature(
+    manifest_bytes: &[u8],
+    sig_text: &str,
+    public_key: &[u8; 32],
+) -> Result<(), String> {
+    let sig_bytes = decode_hex(sig_text)
+        .filter(|b| b.len() == 64)
+        .ok_or_else(|| "invalid Ed25519 signature encoding (expected 128 hex chars)".to_owned())?;
+    UnparsedPublicKey::new(&ED25519, public_key)
+        .verify(manifest_bytes, &sig_bytes)
+        .map_err(|_| "update manifest Ed25519 signature verification failed".to_owned())
 }
 
 fn install_rustls_provider() {
@@ -648,6 +1159,8 @@ fn save_prefs(path: &Path, prefs: &PersistedPrefs) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("cannot save prefs: {e}"))
 }
 
+/// Removes cached versions `<= current_version` and stray top-level `.part` files,
+/// while preserving non-empty `.part` files in newer version directories for `Range` resume.
 pub fn cleanup_old_cache(cache_dir: &Path, current_version: &str) {
     let Some(current) = parse_version(current_version) else {
         return;
@@ -672,7 +1185,10 @@ pub fn cleanup_old_cache(cache_dir: &Path, current_version: &str) {
         } else if let Ok(files) = std::fs::read_dir(&path) {
             for f in files.flatten() {
                 let fp = f.path();
-                if fp.is_file() && fp.extension().is_some_and(|e| e == "part") {
+                if fp.is_file()
+                    && fp.extension().is_some_and(|e| e == "part")
+                    && std::fs::metadata(&fp).is_ok_and(|m| m.len() == 0)
+                {
                     let _ = std::fs::remove_file(&fp);
                 }
             }
@@ -680,25 +1196,95 @@ pub fn cleanup_old_cache(cache_dir: &Path, current_version: &str) {
     }
 }
 
-fn launch_installer(file_path: &Path, asset_name: &str) -> Result<(), String> {
+/// Atomically replaces `current_appimage` with `new_file`, keeping a `.AppImage.bak` backup
+/// and automatically rolling back if replacing or relaunching fails.
+#[allow(dead_code)]
+pub fn replace_appimage_with_rollback(
+    new_file: &Path,
+    current_appimage: &Path,
+    spawn_relaunch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let backup = current_appimage.with_extension("AppImage.bak");
+    let staged = current_appimage.with_extension("AppImage.new");
+    std::fs::copy(new_file, &staged).map_err(|e| format!("cannot stage new AppImage: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&staged)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&staged, perms).map_err(|e| e.to_string())?;
+    }
+
+    if current_appimage.exists() {
+        let _ = std::fs::remove_file(&backup);
+        std::fs::rename(current_appimage, &backup)
+            .map_err(|e| format!("cannot backup current AppImage: {e}"))?;
+    }
+    if let Err(e) = std::fs::rename(&staged, current_appimage) {
+        if backup.exists() {
+            let _ = std::fs::rename(&backup, current_appimage);
+        }
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("cannot replace AppImage: {e}"));
+    }
+    if let Err(e) = spawn_relaunch(current_appimage) {
+        if backup.exists() {
+            let _ = std::fs::remove_file(current_appimage);
+            let _ = std::fs::rename(&backup, current_appimage);
+        }
+        return Err(format!("cannot restart AppImage (rolled back): {e}"));
+    }
+    Ok(backup)
+}
+
+fn launch_installer(file_path: &Path, asset_name: &str, silent: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = asset_name;
         let lower = file_path.to_string_lossy().to_ascii_lowercase();
         let mut cmd = if lower.ends_with(".msi") {
             let mut c = Command::new("msiexec");
             c.arg("/i").arg(file_path);
+            if silent {
+                c.args(["/qn", "/norestart"]);
+            }
+            c.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            c
+        } else if silent {
+            let mut c = Command::new("powershell.exe");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                SILENT_NSIS_RELAUNCH_SCRIPT,
+            ])
+            .env("BRIDGE_INSTALLER_PATH", file_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+            if let Ok(exe) = std::env::current_exe() {
+                c.env("BRIDGE_RELAUNCH_EXE", exe);
+            }
             c
         } else {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let mut c = Command::new("cmd");
-            c.args(["/C", "start", ""])
-                .arg(file_path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW);
+            // Direct execution avoids `cmd /C` shell parsing / command injection.
+            let mut c = Command::new(file_path);
+            c.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             c
         };
         cmd.spawn()
@@ -707,9 +1293,12 @@ fn launch_installer(file_path: &Path, asset_name: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = asset_name;
+        let _ = (asset_name, silent);
         Command::new("open")
             .arg(file_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("cannot open disk image: {e}"))
@@ -717,48 +1306,37 @@ fn launch_installer(file_path: &Path, asset_name: &str) -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::PermissionsExt;
+        let _ = silent;
         if asset_name.to_ascii_lowercase().ends_with(".appimage") {
             if let Ok(mut perms) = std::fs::metadata(file_path).map(|m| m.permissions()) {
                 perms.set_mode(0o755);
                 let _ = std::fs::set_permissions(file_path, perms);
             }
             if let Some(current_appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
-                let backup = current_appimage.with_extension("AppImage.bak");
-                let staged = current_appimage.with_extension("AppImage.new");
-                std::fs::copy(file_path, &staged)
-                    .map_err(|e| format!("cannot stage new AppImage: {e}"))?;
-                let mut perms = std::fs::metadata(&staged)
-                    .map_err(|e| e.to_string())?
-                    .permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(&staged, perms).map_err(|e| e.to_string())?;
-                if current_appimage.exists() {
-                    let _ = std::fs::remove_file(&backup);
-                    std::fs::rename(&current_appimage, &backup)
-                        .map_err(|e| format!("cannot backup current AppImage: {e}"))?;
-                }
-                if let Err(e) = std::fs::rename(&staged, &current_appimage) {
-                    if backup.exists() {
-                        let _ = std::fs::rename(&backup, &current_appimage);
-                    }
-                    let _ = std::fs::remove_file(&staged);
-                    return Err(format!("cannot replace AppImage: {e}"));
-                }
-                if let Err(e) = Command::new(&current_appimage).spawn() {
-                    if backup.exists() {
-                        let _ = std::fs::rename(&backup, &current_appimage);
-                    }
-                    return Err(format!("cannot restart AppImage: {e}"));
-                }
+                replace_appimage_with_rollback(file_path, &current_appimage, |path| {
+                    Command::new(path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                })?;
                 return Ok(());
             }
             Command::new(file_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .map(|_| ())
                 .map_err(|e| format!("cannot launch AppImage: {e}"))
         } else {
             Command::new("xdg-open")
                 .arg(file_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .map(|_| ())
                 .map_err(|e| format!("cannot open package: {e}"))
@@ -769,8 +1347,21 @@ fn launch_installer(file_path: &Path, asset_name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
+
+    fn test_asset_name() -> &'static str {
+        if cfg!(windows) {
+            "Bridge_0.2.0_x64-setup.exe"
+        } else if cfg!(target_os = "macos") {
+            "Bridge_0.2.0_aarch64.dmg"
+        } else {
+            "Bridge_0.2.0_amd64.AppImage"
+        }
+    }
 
     fn sample_assets() -> Vec<ManifestAsset> {
         vec![
@@ -811,6 +1402,39 @@ mod tests {
                 sha256: "f".repeat(64),
             },
         ]
+    }
+
+    fn make_manifest_json(
+        base: &str,
+        version: &str,
+        asset_name: &str,
+        len: usize,
+        hash: &str,
+    ) -> String {
+        serde_json::json!({
+            "version": version,
+            "tag": format!("v{version}"),
+            "html_url": format!("{base}/release"),
+            "notes": "Test release",
+            "assets": [{
+                "name": asset_name,
+                "url": format!("{base}/asset"),
+                "size": len,
+                "sha256": hash,
+            }]
+        })
+        .to_string()
+    }
+
+    fn parse_header(req: &str, name: &str) -> Option<String> {
+        let lower = name.to_ascii_lowercase();
+        req.lines().skip(1).find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .to_ascii_lowercase()
+                .eq(&lower)
+                .then(|| v.trim().to_owned())
+        })
     }
 
     #[test]
@@ -862,6 +1486,8 @@ mod tests {
         )
         .unwrap();
         assert!(is_allowed_download_url(&ok, false));
+        let api = Url::parse("https://api.github.com/repos/LitrumCoder/Bridge/releases").unwrap();
+        assert!(is_allowed_download_url(&api, false));
         let cdn = Url::parse("https://release-assets.githubusercontent.com/abc/file.exe").unwrap();
         assert!(is_allowed_download_url(&cdn, false));
         let http = Url::parse("http://github.com/a").unwrap();
@@ -877,7 +1503,7 @@ mod tests {
     }
 
     #[test]
-    fn sha256_sums_parser_and_cleanup() {
+    fn sha256_sums_parser_and_cleanup_preserves_resumable_part() {
         let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let sums = format!("{hash}  Bridge_0.2.0_x64-setup.exe\n");
         assert_eq!(
@@ -891,13 +1517,298 @@ mod tests {
         std::fs::create_dir_all(dir.join("0.1.0")).unwrap();
         std::fs::create_dir_all(dir.join("0.2.0")).unwrap();
         std::fs::write(dir.join("0.1.0").join("old.exe"), b"old").unwrap();
-        std::fs::write(dir.join("0.2.0").join("new.exe.part"), b"part").unwrap();
+        std::fs::write(dir.join("0.2.0").join("new.exe.part"), b"partial-data").unwrap();
+        std::fs::write(dir.join("0.2.0").join("empty.exe.part"), b"").unwrap();
         std::fs::write(dir.join("0.2.0").join("new.exe"), b"new").unwrap();
         cleanup_old_cache(&dir, "0.1.0");
         assert!(!dir.join("0.1.0").exists());
-        assert!(!dir.join("0.2.0").join("new.exe.part").exists());
+        assert!(
+            dir.join("0.2.0").join("new.exe.part").exists(),
+            "non-empty .part for newer version must be kept for Range resume"
+        );
+        assert!(!dir.join("0.2.0").join("empty.exe.part").exists());
         assert!(dir.join("0.2.0").join("new.exe").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appimage_rollback_restores_backup_on_relaunch_failure() {
+        let dir = std::env::temp_dir().join(format!("bridge-appimg-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("Bridge.AppImage");
+        let downloaded = dir.join("Bridge_new.AppImage");
+        std::fs::write(&current, b"old-appimage-v1").unwrap();
+        std::fs::write(&downloaded, b"new-appimage-v2").unwrap();
+
+        let err = replace_appimage_with_rollback(&downloaded, &current, |_| {
+            Err("exec format error".into())
+        })
+        .unwrap_err();
+        assert!(err.contains("rolled back"), "{err}");
+        assert_eq!(
+            std::fs::read(&current).unwrap(),
+            b"old-appimage-v1",
+            "original AppImage must be restored on failure"
+        );
+
+        let backup = replace_appimage_with_rollback(&downloaded, &current, |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&current).unwrap(), b"new-appimage-v2");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old-appimage-v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn range_resume_206_and_200_and_416_fallbacks() {
+        let base_dir =
+            std::env::temp_dir().join(format!("bridge-upd-range-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-bridge-full-payload".to_vec();
+        let good_hash = to_hex(&Sha256::digest(&payload));
+        let asset_name = test_asset_name();
+
+        // Mode 0 = 206 Partial Content, Mode 1 = ignore Range (200 OK), Mode 2 = 416 then 200 OK.
+        for (mode, label) in [(0u8, "206"), (1u8, "200"), (2u8, "416")] {
+            let dir = base_dir.join(label);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let manifest =
+                make_manifest_json(&base, "0.2.0", asset_name, payload.len(), &good_hash);
+            let data = payload.clone();
+            let saw_range = Arc::new(AtomicUsize::new(0));
+            let saw_range_c = saw_range.clone();
+
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let m = manifest.clone();
+                    let d = data.clone();
+                    let sr = saw_range_c.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first = req.lines().next().unwrap_or("");
+                        if first.contains("/update.json") {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                m.len()
+                            );
+                            let _ = s.write_all(head.as_bytes()).await;
+                            let _ = s.write_all(m.as_bytes()).await;
+                            return;
+                        }
+                        let range_hdr = parse_header(&req, "Range");
+                        if let Some(r) = range_hdr {
+                            sr.fetch_add(1, Ordering::SeqCst);
+                            let offset: usize = r
+                                .trim_start_matches("bytes=")
+                                .trim_end_matches('-')
+                                .parse()
+                                .unwrap_or(0);
+                            match mode {
+                                0 => {
+                                    let slice = &d[offset..];
+                                    let head = format!(
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {offset}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        d.len() - 1,
+                                        d.len(),
+                                        slice.len()
+                                    );
+                                    let _ = s.write_all(head.as_bytes()).await;
+                                    let _ = s.write_all(slice).await;
+                                    return;
+                                }
+                                2 => {
+                                    let head = format!(
+                                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                        d.len()
+                                    );
+                                    let _ = s.write_all(head.as_bytes()).await;
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            d.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        let _ = s.write_all(&d).await;
+                    });
+                }
+            });
+
+            // Seed a partial `.part` file (first 10 bytes) before running updater.
+            let part_dir = dir.join("cache").join("0.2.0");
+            std::fs::create_dir_all(&part_dir).unwrap();
+            std::fs::write(part_dir.join(format!("{asset_name}.part")), &payload[..10]).unwrap();
+
+            let updater = Updater::with_paths(
+                "0.1.0".into(),
+                format!("{base}/update.json"),
+                true,
+                dir.join("updater.json"),
+                dir.join("cache"),
+            );
+            let state = updater.check_and_download(None, false).await;
+            assert!(
+                matches!(state, UpdateState::Ready { ref version, .. } if version == "0.2.0"),
+                "mode {label} failed: {state:?}"
+            );
+            assert!(
+                saw_range.load(Ordering::SeqCst) >= 1,
+                "mode {label} must send Range header"
+            );
+            assert_eq!(std::fs::read(part_dir.join(asset_name)).unwrap(), payload);
+        }
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn etag_304_skip_version_redirect_block_and_ed25519_sig() {
+        let base_dir = std::env::temp_dir().join(format!("bridge-upd-adv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let payload = b"bridge-signed-installer-payload".to_vec();
+        let good_hash = to_hex(&Sha256::digest(&payload));
+        let asset_name = test_asset_name();
+
+        // Generate an ephemeral Ed25519 keypair via `ring`.
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pubkey: [u8; 32] = keypair.public_key().as_ref().try_into().unwrap();
+
+        // 1. ETag 304 + Ed25519 valid signature + skip_version.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let manifest = make_manifest_json(&base, "0.2.0", asset_name, payload.len(), &good_hash);
+        let valid_sig = to_hex(keypair.sign(manifest.as_bytes()).as_ref());
+        let data = payload.clone();
+        let not_modified_count = Arc::new(AtomicUsize::new(0));
+        let asset_hits = Arc::new(AtomicUsize::new(0));
+        let nm_c = not_modified_count.clone();
+        let ah_c = asset_hits.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let m = manifest.clone();
+                let sig = valid_sig.clone();
+                let d = data.clone();
+                let nm = nm_c.clone();
+                let ah = ah_c.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    if first.contains("/update.json.sig") {
+                        let body = format!("{sig}\n");
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        let _ = s.write_all(body.as_bytes()).await;
+                    } else if first.contains("/update.json") {
+                        if parse_header(&req, "If-None-Match").as_deref() == Some("\"etag-v020\"") {
+                            nm.fetch_add(1, Ordering::SeqCst);
+                            let head = "HTTP/1.1 304 Not Modified\r\nETag: \"etag-v020\"\r\nConnection: close\r\n\r\n";
+                            let _ = s.write_all(head.as_bytes()).await;
+                        } else {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-v020\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                m.len()
+                            );
+                            let _ = s.write_all(head.as_bytes()).await;
+                            let _ = s.write_all(m.as_bytes()).await;
+                        }
+                    } else if first.contains("/evil-redirect") {
+                        let head = "HTTP/1.1 302 Found\r\nLocation: https://evil.example/payload.exe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = s.write_all(head.as_bytes()).await;
+                    } else {
+                        ah.fetch_add(1, Ordering::SeqCst);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            d.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        let _ = s.write_all(&d).await;
+                    }
+                });
+            }
+        });
+
+        let d1 = base_dir.join("signed");
+        let updater = Updater::with_paths(
+            "0.1.0".into(),
+            format!("{base}/update.json"),
+            true,
+            d1.join("updater.json"),
+            d1.join("cache"),
+        )
+        .with_public_key(pubkey);
+
+        // Skip version prevents download.
+        updater.set_skip_version(Some("0.2.0".into())).unwrap();
+        let skipped = updater.check_and_download(None, false).await;
+        assert!(matches!(skipped, UpdateState::UpToDate { .. }));
+        assert_eq!(asset_hits.load(Ordering::SeqCst), 0);
+
+        // Second check sends If-None-Match and receives 304 Not Modified.
+        let cached_304 = updater.check_and_download(None, false).await;
+        assert!(matches!(cached_304, UpdateState::UpToDate { .. }));
+        assert_eq!(not_modified_count.load(Ordering::SeqCst), 1);
+
+        // Clear skip + reset channel ETag -> downloads and verifies valid Ed25519 signature.
+        updater.set_skip_version(None).unwrap();
+        updater.set_channel(UpdateChannel::Beta).unwrap();
+        updater.set_channel(UpdateChannel::Stable).unwrap();
+        let ready = updater.check_and_download(None, false).await;
+        assert!(matches!(ready, UpdateState::Ready { version, .. } if version == "0.2.0"));
+        assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
+
+        // 2. Wrong Ed25519 public key rejects manifest!
+        let d2 = base_dir.join("badsig");
+        let bad_updater = Updater::with_paths(
+            "0.1.0".into(),
+            format!("{base}/update.json"),
+            true,
+            d2.join("updater.json"),
+            d2.join("cache"),
+        )
+        .with_public_key([0x99; 32]);
+        let bad_sig_state = bad_updater.check_and_download(None, false).await;
+        assert!(
+            matches!(bad_sig_state, UpdateState::Error { ref message } if message.contains("Ed25519")),
+            "unexpected state: {bad_sig_state:?}"
+        );
+
+        // 3. Redirect to disallowed foreign host is blocked!
+        let d3 = base_dir.join("redir");
+        let redir_updater = Updater::with_paths(
+            "0.1.0".into(),
+            format!("{base}/evil-redirect"),
+            true,
+            d3.join("updater.json"),
+            d3.join("cache"),
+        );
+        let redir_state = redir_updater.check_and_download(None, false).await;
+        assert!(
+            matches!(redir_state, UpdateState::Error { .. }),
+            "disallowed redirect must fail: {redir_state:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 
     #[tokio::test]
@@ -906,36 +1817,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base_dir);
         let payload = b"bridge-installer-bytes".to_vec();
         let good_hash = to_hex(&Sha256::digest(&payload));
-        let asset_name = if cfg!(windows) {
-            "Bridge_0.2.0_x64-setup.exe"
-        } else if cfg!(target_os = "macos") {
-            "Bridge_0.2.0_aarch64.dmg"
-        } else {
-            "Bridge_0.2.0_amd64.AppImage"
-        };
-
-        let make_manifest = |base: &str, hash: &str| {
-            serde_json::json!({
-                "version": "0.2.0",
-                "tag": "v0.2.0",
-                "html_url": format!("{base}/release"),
-                "notes": "Test release",
-                "assets": [{
-                    "name": asset_name,
-                    "url": format!("{base}/asset"),
-                    "size": payload.len(),
-                    "sha256": hash,
-                }]
-            })
-            .to_string()
-        };
+        let asset_name = test_asset_name();
 
         // 1. Valid download + cache reuse.
         let (base, hits) = {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let base = format!("http://{addr}");
-            let manifest = make_manifest(&base, &good_hash);
+            let manifest =
+                make_manifest_json(&base, "0.2.0", asset_name, payload.len(), &good_hash);
             let data = payload.clone();
             let hits = Arc::new(Mutex::new(0usize));
             let hits_c = hits.clone();
@@ -993,7 +1883,13 @@ mod tests {
         let bad_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bad_addr = bad_listener.local_addr().unwrap();
         let bad_base = format!("http://{bad_addr}");
-        let bad_manifest = make_manifest(&bad_base, &"0".repeat(64));
+        let bad_manifest = make_manifest_json(
+            &bad_base,
+            "0.2.0",
+            asset_name,
+            payload.len(),
+            &"0".repeat(64),
+        );
         tokio::spawn(async move {
             loop {
                 let Ok((mut s, _)) = bad_listener.accept().await else {
@@ -1042,6 +1938,87 @@ mod tests {
                 .join(format!("{asset_name}.part"))
                 .exists()
         );
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn beta_channel_resolves_prerelease_while_stable_ignores_it() {
+        let base_dir = std::env::temp_dir().join(format!("bridge-upd-beta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let payload = b"beta-prerelease-installer".to_vec();
+        let hash = to_hex(&Sha256::digest(&payload));
+        let asset_name = test_asset_name();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let beta_manifest =
+            make_manifest_json(&base, "0.2.0-beta.1", asset_name, payload.len(), &hash);
+        let releases_json = serde_json::json!([
+            {
+                "tag_name": "v0.2.0-beta.1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{
+                    "name": "update.json",
+                    "browser_download_url": format!("{base}/beta-update.json")
+                }]
+            }
+        ])
+        .to_string();
+        let data = payload.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let rel = releases_json.clone();
+                let bm = beta_manifest.clone();
+                let d = data.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let (ct, body) = if first.contains("/releases") {
+                        ("application/json", rel.into_bytes())
+                    } else if first.contains("/beta-update.json") {
+                        ("application/json", bm.into_bytes())
+                    } else {
+                        ("application/octet-stream", d)
+                    };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s.write_all(&body).await;
+                });
+            }
+        });
+
+        let updater = Updater::with_paths(
+            "0.1.0".into(),
+            format!("{base}/beta-update.json"),
+            true,
+            base_dir.join("updater.json"),
+            base_dir.join("cache"),
+        )
+        .with_beta_url(format!("{base}/releases?per_page=10"));
+
+        // Stable channel ignores prereleases.
+        let stable_state = updater.check_and_download(None, false).await;
+        assert!(matches!(stable_state, UpdateState::UpToDate { .. }));
+
+        // Beta channel resolves prerelease via releases list and downloads it.
+        updater.set_channel(UpdateChannel::Beta).unwrap();
+        let beta_state = updater.check_and_download(None, false).await;
+        assert!(
+            matches!(beta_state, UpdateState::Ready { ref version, .. } if version == "0.2.0-beta.1"),
+            "unexpected beta state: {beta_state:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 }
