@@ -25,6 +25,8 @@ export const ru = {
     show: 'Показать',
     hide: 'Свернуть',
     thisDevice: 'Этот ПК',
+    msUnit: 'мс',
+    mmUnit: 'мм',
   },
   cursor: {
     here: 'Курсор на этом устройстве',

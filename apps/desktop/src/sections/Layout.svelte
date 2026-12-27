@@ -191,7 +191,7 @@
               class="dims"
               font-size={scale / 58}
             >
-              {Math.round(s.rect_mm.w)}×{Math.round(s.rect_mm.h)} mm
+              {Math.round(s.rect_mm.w)}×{Math.round(s.rect_mm.h)} {t.common.mmUnit}
             </text>
           {/each}
           <text

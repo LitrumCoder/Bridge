@@ -87,7 +87,10 @@
   function statusSummary(d: DeviceEntry, peer: PeerStatus | undefined) {
     if (!peer) return { text: t.common.offline, kind: 'offline' as const };
     if (peer.state === 'Paused') return { text: t.common.paused, kind: 'warn' as const };
-    const rtt = peer.rtt_us != null ? `${t.common.online} · ${(peer.rtt_us / 1000).toFixed(1)} ms` : t.common.online;
+    const rtt =
+      peer.rtt_us != null
+        ? `${t.common.online} · ${(peer.rtt_us / 1000).toFixed(1)} ${t.common.msUnit}`
+        : t.common.online;
     return { text: rtt, kind: 'ok' as const };
   }
 
@@ -750,10 +753,13 @@
     border: 1.5px solid var(--line);
   }
 
-  .vol-control button {
+  .vol-control > button,
+  .vol-control > button:hover:not(:disabled),
+  .vol-control > button:active:not(:disabled) {
     height: 26px;
     padding: 0 7px;
     box-shadow: none;
+    transform: none;
   }
 
   .fleet-row .segmented {

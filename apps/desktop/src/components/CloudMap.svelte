@@ -146,7 +146,7 @@
                 </span>
               {/if}
               {#if peer.rtt_us != null}
-                <span class="mini-chip ok">{(peer.rtt_us / 1000).toFixed(1)} ms</span>
+                <span class="mini-chip ok">{(peer.rtt_us / 1000).toFixed(1)} {t.common.msUnit}</span>
               {/if}
               {#if peer.telemetry?.battery_percent != null}
                 <span class="mini-chip">

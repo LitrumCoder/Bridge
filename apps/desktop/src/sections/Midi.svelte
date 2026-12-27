@@ -49,7 +49,7 @@
   <div class="card row" data-testid="midi-jitter">
     <label class="jitter-label">
       <strong>{t.midi.jitterBuffer}:</strong>
-      <span class="pill honey mono">{cfg.midi_buffer_ms} {t.midi.jitterUnit}</span>
+      <span class="pill honey mono">{cfg.midi_buffer_ms} {t.common.msUnit}</span>
       <input
         type="range"
         class="jitter-slider"
@@ -115,7 +115,7 @@
               {m.late}
               <span class="muted">({m.events > 0 ? ((m.late / m.events) * 100).toFixed(1) : '0.0'}%)</span>
             </td>
-            <td class="mono"><strong>{((m.min_transit_us + m.buffer_us) / 1000).toFixed(1)} ms</strong></td>
+            <td class="mono"><strong>{((m.min_transit_us + m.buffer_us) / 1000).toFixed(1)} {t.common.msUnit}</strong></td>
           </tr>
         {/each}
       </tbody>
